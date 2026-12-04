@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: frankfurt
-    buildCommand: python -m py_compile server.py
+    buildCommand: python -m pip install -r requirements.txt && python -m py_compile server.py
     startCommand: python server.py
     healthCheckPath: /health
     envVars:
@@ -12,3 +12,5 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      - key: ELEVENLABS_API_KEY
+        sync: false
