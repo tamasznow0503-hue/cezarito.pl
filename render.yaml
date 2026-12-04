@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: cezarito-pl
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: python -m py_compile server.py
+    startCommand: python server.py
+    healthCheckPath: /health
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
