@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cezarito.pl/sitemap.xml
