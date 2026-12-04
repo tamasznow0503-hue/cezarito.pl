@@ -16,4 +16,4 @@ async function send(t){if(busy||done)return;line(t,true);history.push({role:'use
 $('mic').onclick=()=>{if(busy)return;if(!started){started=true;$('chat').classList.add('show');line('Cześć! Jestem Cezarito. Przygotujemy wyjątkową piosenkę!');history.push({role:'user',content:'Rozpocznij rozmowę. Wybrana okazja: '+occasion+'. Zadaj pierwsze krótkie pytanie.'});ai();}else if(done){status('Tekst jest gotowy. Aby zacząć nową piosenkę, wybierz okazję.');}else if(recognition){stopListening();status('Nasłuchiwanie zatrzymane.');}else{speechSynthesis?.cancel();listen();}};
 $('fallback').onsubmit=e=>{e.preventDefault();const t=$('typed').value.trim();if(t){$('typed').value='';stopListening();send(t);}};
 fetch('/health').then(r=>r.json()).then(d=>{if(!d.ai_configured)status('Wersja testowa: administrator musi podłączyć klucz OpenAI na serwerze.');}).catch(()=>status('Otwórz stronę przez serwer HTTPS — nie jako lokalny plik.'));
-</script></body></html>
+</script><script src="music.js"></script></body></html>
