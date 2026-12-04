@@ -1,22 +1,25 @@
-# OSIOŁEK RECORDS
+# CEZARITO — muzyczne życzenia
 
-Demo strony, która prowadzi rozmowę po polsku i tworzy tekst piosenki na życzenie. Nie generuje pliku audio.
+Aplikacja rozmawia po polsku i tworzy osobiste teksty piosenek. **OpenAI generuje tekst i opis stylu, a ElevenLabs Music tworzy z niego śpiewany utwór MP3.**
 
-## Wdrożenie na Renderze
+## Konfiguracja Render
 
-Repozytorium zawiera plik render.yaml dla usługi Python. W Renderze:
+Usługa działa jako Python Web Service z pliku `render.yaml`. Ustaw w Environment Rendera:
 
-1. Wybierz New → Blueprint i połącz repozytorium tamasznow0503-hue/cezarito.pl z gałęzią main.
-2. Przed wdrożeniem ustaw OPENAI_API_KEY jako sekret w panelu Rendera. Nie dodawaj klucza do repozytorium ani nie wysyłaj go w czacie. OPENAI_MODEL ma domyślną wartość gpt-4o-mini.
-3. Zatwierdź wdrożenie Blueprint. Sprawdź endpoint /health; pole ai_configured powinno mieć wartość true.
-4. W ustawieniach usługi Render dodaj domenę cezarito.pl (Render obsłuży też wariant www). Skonfiguruj rekordy DNS wskazane przez Render u operatora domeny, a następnie zweryfikuj domenę w panelu.
+- `OPENAI_API_KEY` — prawidłowy klucz OpenAI, potrzebny do rozmowy i tekstu.
+- `ELEVENLABS_API_KEY` — klucz ElevenLabs, potrzebny do generowania audio.
+- `OPENAI_MODEL` — opcjonalnie; domyślnie `gpt-4o-mini`.
 
-GitHub Pages nie uruchomi server.py; strona potrzebuje usługi Python z HTTPS. Nie ma jeszcze skonfigurowanego hostingu ani DNS w tym repozytorium.
+Klucze są sekretami serwera: nie dodawaj ich do repozytorium ani do kodu przeglądarki. Po wdrożeniu sprawdź `/health`; pola `ai_configured` i `music_configured` informują, czy klucze są obecne. Sam status nie potwierdza ich ważności.
 
-## Ważne
+Render instaluje pakiety z `requirements.txt` podczas budowania. Zmiany w gałęzi `main` wdrażają się przez połączoną usługę Render.
 
-- Repozytorium jest publiczne. Nie umieszczaj w nim sekretów ani danych użytkowników.
-- Demo nie ma logowania ani ochrony przed nadużyciami. Ustaw limity wydatków dla klucza API i nie udostępniaj szeroko publicznego endpointu bez dodatkowych zabezpieczeń.
-- Bez OPENAI_API_KEY strona się otworzy, ale rozmowa AI nie zadziała. Koszty użycia API OpenAI są niezależne od planu Rendera.
-- Darmowa usługa Rendera usypia się po okresie bez ruchu; pierwsze otwarcie po uśpieniu może potrwać około minuty.
-- Mikrofon wymaga HTTPS i zgody przeglądarki; rozpoznawanie mowy może zależeć od przeglądarki i urządzenia.
+## Generowanie muzyki
+
+Po wygenerowaniu tekstu użytkownik może wybrać **Stwórz utwór z wokalem**. `POST /api/music` przyjmuje JSON z polami `lyrics` i `style`, a zwraca audio `audio/mpeg` do odsłuchu i pobrania jako MP3.
+
+ElevenLabs Music wymaga planu z dostępem do Music API. Generowanie może zużywać płatne kredyty; aplikacja nie wysyła automatycznego żądania audio, użytkownik uruchamia je przyciskiem. Limit wejścia wynosi 6132 znaki, 30 niepustych wierszy i 200 znaków na wiersz; audio jest ograniczone do 20 MB. Serwer dopuszcza jedno generowanie naraz i stosuje 60-sekundową przerwę.
+
+## Bezpieczeństwo
+
+Repozytorium jest publiczne. Nie zapisuj w nim sekretów ani danych użytkowników. Publiczny endpoint nie wymaga logowania; ustaw limity wydatków u dostawców API i monitoruj użycie. Mikrofon wymaga HTTPS i zgody przeglądarki.
