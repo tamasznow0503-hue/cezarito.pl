@@ -1,52 +1,52 @@
 <!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CEZARITO — Muzyczne życzenia</title><meta name="description" content="CEZARITO — spersonalizowane muzyczne życzenia. Wybierz okazję i przygotuj własny tekst piosenki z pomocą AI."><meta name="theme-color" content="#230733"><style>*{box-sizing:border-box}
-	:root{color-scheme:dark}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#160421;font-family:Arial,sans-serif}
-	main{width:100vw;height:100dvh;overflow:hidden;position:relative}
-	.stage{position:absolute;width:max(100vw,calc(100dvh * 1648 / 928));height:max(100dvh,calc(100vw * 928 / 1648));left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden}
-	.stage-art{display:block;width:100%;height:100%;object-fit:fill;user-select:none;pointer-events:none}
-	.hotspot{position:absolute;background:transparent;border:0;border-radius:22%;cursor:pointer;color:transparent;font-size:0;transition:box-shadow .16s,background .16s}
-	.hotspot:hover,.hotspot:focus-visible{outline:2px solid #fff4ad;outline-offset:-3px;background:#ffe48b22;box-shadow:0 0 24px #fff3a2aa}
-	.hotspot:active,.hotspot.active{box-shadow:inset 0 0 28px #fff2a3,0 0 22px #ffe6a5}
-	#mic{left:40.7%;top:43%;width:18%;height:52%;border-radius:48%}
-	#mic.listening{background:#ffde9a44;box-shadow:0 0 32px #fff4a8}
-	#micLabel,#hint{display:none}
-	.occasion:nth-child(1){left:2.5%;top:44.5%;width:37.5%;height:15%}
-	.occasion:nth-child(2){left:2.5%;top:61.5%;width:37.5%;height:15%}
-	.occasion:nth-child(3){left:2.5%;top:78.5%;width:37.5%;height:15%}
-	.occasion:nth-child(4){left:60%;top:44.5%;width:37.5%;height:15%}
-	.occasion:nth-child(5){left:60%;top:61.5%;width:37.5%;height:15%}
-	.chat{display:none;position:fixed;right:12px;bottom:12px;width:min(470px,calc(100vw - 24px));max-height:min(75dvh,700px);overflow:auto;z-index:5;padding:16px;border:2px solid #f4c769;border-radius:18px;background:#270b37f5;box-shadow:0 15px 50px #000b;color:#ffe7a4}
-	.chat.show{display:block}.chat h2{margin:0 0 10px;font-size:20px}.line{background:#451258;padding:9px 11px;border-radius:12px;margin:6px 0;color:#fff}.line.me{background:#74411e}
-	.status{font-size:13px;margin:8px 0;color:#f8d48d}.fallback{display:flex;gap:7px}.fallback input{min-width:0;flex:1;padding:10px;border-radius:8px;border:1px solid #e6c77e;background:#fff;color:#24122a}.fallback button,.close-chat{background:#f3c15e;color:#26152e;border:0;border-radius:8px;padding:8px 12px;font-weight:bold;cursor:pointer}
-	.close-chat{float:right}.lyrics{white-space:pre-wrap;background:#371449;padding:10px;border-radius:8px}
-	.notice{display:none}
-	@media(max-width:700px){.chat{max-height:68dvh;padding:12px}.chat h2{font-size:17px}}
-	@media(prefers-reduced-motion:reduce){.hotspot{transition:none}}
-	</style></head><body><main><div class="stage">
-	<img class="stage-art" src="cezarito-wzor.png" alt="CEZARITO — osiołek DJ, złoty mikrofon i sześć purpurowych przycisków 3D">
-	<div class="occasions" id="occasions">
-	<button class="occasion hotspot" data-o="Urodziny" aria-label="Urodziny" title="Urodziny"></button>
-	<button class="occasion hotspot" data-o="Rocznica" aria-label="Rocznica" title="Rocznica"></button>
-	<button class="occasion hotspot" data-o="Święta" aria-label="Święta" title="Święta"></button>
-	<button class="occasion hotspot" data-o="Ślub" aria-label="Ślub" title="Ślub"></button>
-	<button class="occasion hotspot" data-o="Matura" aria-label="Matura" title="Matura"></button>
-	<button class="occasion hotspot" data-o="Inna okazja" aria-label="Inna okazja" title="Inna okazja"></button>
-	</div><button id="mic" class="hotspot" aria-label="Rozpocznij rozmowę głosową" title="Rozpocznij rozmowę"><span id="micLabel"></span></button><div id="hint"></div></div>
-	<section id="chat" class="chat" aria-live="polite"><button class="close-chat" id="closeChat" type="button" aria-label="Zamknij rozmowę">✕</button><h2>🎙️ Rozmowa z Cezarito</h2><div id="messages"></div><div id="status" class="status"></div><form id="fallback" class="fallback show"><input id="typed" placeholder="Wpisz odpowiedź" aria-label="Twoja odpowiedź"><button>Wyślij</button></form><div id="lyrics" class="lyrics" hidden></div></section>
-	<p class="notice">Wersja demonstracyjna. Przyciski i mikrofon są klikalne. Rozmowa z AI wymaga uruchomienia serwera oraz klucza API; generowanie muzyki nie jest jeszcze podłączone.</p></main><script>
-	const $=id=>document.getElementById(id);let occasion='Inna okazja',history=[],busy=false,done=false,recognition=null,started=false,voice=null,listenRequested=false;
-	function line(msg,me=false){const d=document.createElement('div');d.className='line'+(me?' me':'');d.textContent=(me?'Ty: ':'Cezarito: ')+msg;$('messages').appendChild(d);d.scrollIntoView({block:'nearest',behavior:'smooth'});}
-	function status(s){$('status').textContent=s;$('hint').textContent=s;}
-	function choose(o){occasion=o;document.querySelectorAll('.occasion').forEach(b=>b.classList.toggle('active',b.dataset.o===o));history=[];started=false;done=false;stopListening();if('speechSynthesis' in window)speechSynthesis.cancel();$('chat').classList.remove('show');$('messages').replaceChildren();$('lyrics').hidden=true;$('fallback').classList.remove('show');$('micLabel').innerHTML='Naciśnij i porozmawiaj';status('Wybrano: '+o+'. Naciśnij duży mikrofon.');}
-	document.querySelectorAll('.occasion').forEach(b=>b.onclick=()=>choose(b.dataset.o));
-	function initVoice(){if(!('speechSynthesis' in window))return;const vs=speechSynthesis.getVoices();voice=vs.find(v=>v.lang.toLowerCase().startsWith('pl')&&/male|męsk|adam|marek|jan/i.test(v.name))||vs.find(v=>v.lang.toLowerCase().startsWith('pl'))||null;}
-	if('speechSynthesis' in window){speechSynthesis.onvoiceschanged=initVoice;initVoice();}
-	function speak(s,then){if(!('speechSynthesis' in window)){then?.();return;}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang='pl-PL';u.rate=.95;u.pitch=.93;if(voice)u.voice=voice;u.onend=()=>then?.();u.onerror=()=>then?.();speechSynthesis.speak(u);}
-	function stopListening(){listenRequested=false;if(recognition){try{recognition.abort()}catch(e){} recognition=null;}$('mic').classList.remove('listening');}
-	function listen(){if(busy||done)return;if(!window.isSecureContext){status('Mikrofon wymaga HTTPS. Możesz wpisać odpowiedź.');return;}const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){status('Chrome nie udostępnia rozpoznawania mowy. Możesz wpisać odpowiedź.');$('fallback').classList.add('show');return;}stopListening();const r=new SR();recognition=r;r.lang='pl-PL';r.interimResults=false;r.continuous=false;r.maxAlternatives=1;listenRequested=true;r.onresult=e=>{const txt=e.results[0][0].transcript.trim();stopListening();if(txt)send(txt);};r.onerror=e=>{stopListening();status('Mikrofon: '+e.error+'. Sprawdź zgodę w Chrome lub wpisz odpowiedź.');$('fallback').classList.add('show');};r.onend=()=>{$('mic').classList.remove('listening');if(listenRequested){listenRequested=false;status('Nie usłyszałem odpowiedzi. Naciśnij mikrofon ponownie.');$('fallback').classList.add('show');}};try{r.start();$('mic').classList.add('listening');status('Słucham... Powiedz swoją odpowiedź.');}catch(e){stopListening();status('Nie udało się włączyć mikrofonu.');$('fallback').classList.add('show');}}
-	async function ai(){busy=true;status('Cezarito myśli...');try{const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({occasion,history})});const data=await res.json();if(!res.ok)throw Error(data.error||'Błąd połączenia');history.push({role:'assistant',content:JSON.stringify(data)});line(data.reply||'');if(data.ready&&data.lyrics){done=true;$('lyrics').hidden=false;$('lyrics').textContent=data.lyrics+'\n\nStyl muzyczny: '+data.style;status('Tekst gotowy. Możesz teraz wygenerować utwór z wokalem.');speak(data.reply);$('micLabel').innerHTML='Tekst piosenki<br>jest gotowy';}else{status('Cezarito odpowiada...');speak(data.reply||'',()=>{if(!done)listen();});}}catch(e){line('Nie mogę teraz połączyć się z AI: '+e.message);status('Sprawdź konfigurację serwera.');$('fallback').classList.add('show');}finally{busy=false;}}
-	async function send(t){if(busy||done)return;line(t,true);history.push({role:'user',content:t});await ai();}
-	$('mic').onclick=()=>{if(busy)return;if(!started){started=true;$('chat').classList.add('show');line('Cześć! Jestem Cezarito. Przygotujemy wyjątkową piosenkę!');history.push({role:'user',content:'Rozpocznij rozmowę. Wybrana okazja: '+occasion+'. Zadaj pierwsze krótkie pytanie.'});ai();}else if(done){status('Tekst jest gotowy. Aby zacząć nową piosenkę, wybierz okazję.');}else if(recognition){stopListening();status('Nasłuchiwanie zatrzymane.');}else{speechSynthesis?.cancel();listen();}};
-	$('fallback').onsubmit=e=>{e.preventDefault();const t=$('typed').value.trim();if(t){$('typed').value='';stopListening();send(t);}};
-	$('closeChat').onclick=()=>$('chat').classList.remove('show');
-	fetch('/health').then(r=>r.json()).then(d=>{if(!d.ai_configured)status('Wersja testowa: administrator musi podłączyć klucz OpenAI na serwerze.');}).catch(()=>status('Otwórz stronę przez serwer HTTPS — nie jako lokalny plik.'));
-	</script><script src="music.js"></script></body></html>
+		:root{color-scheme:dark}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#160421;font-family:Arial,sans-serif}
+		main{width:100vw;height:100dvh;overflow:hidden;position:relative}
+		.stage{position:absolute;width:min(100vw,calc(100dvh * 1648 / 928));height:min(100dvh,calc(100vw * 928 / 1648));left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden}
+		.stage-art{display:block;width:100%;height:100%;object-fit:fill;user-select:none;pointer-events:none}
+		.hotspot{position:absolute;background:transparent;border:0;border-radius:22%;cursor:pointer;color:transparent;font-size:0;transition:box-shadow .16s,background .16s}
+		.hotspot:hover,.hotspot:focus-visible{outline:2px solid #fff4ad;outline-offset:-3px;background:#ffe48b22;box-shadow:0 0 24px #fff3a2aa}
+		.hotspot:active,.hotspot.active{box-shadow:inset 0 0 28px #fff2a3,0 0 22px #ffe6a5}
+		#mic{left:40.7%;top:43%;width:18%;height:52%;border-radius:48%}
+		#mic.listening{background:#ffde9a44;box-shadow:0 0 32px #fff4a8}
+		#micLabel,#hint{display:none}
+		.occasion:nth-child(1){left:2.5%;top:44.5%;width:37.5%;height:15%}
+		.occasion:nth-child(2){left:2.5%;top:61.5%;width:37.5%;height:15%}
+		.occasion:nth-child(3){left:2.5%;top:78.5%;width:37.5%;height:15%}
+		.occasion:nth-child(4){left:60%;top:44.5%;width:37.5%;height:15%}
+		.occasion:nth-child(5){left:60%;top:61.5%;width:37.5%;height:15%}
+		.chat{display:none;position:fixed;right:12px;bottom:12px;width:min(470px,calc(100vw - 24px));max-height:min(75dvh,700px);overflow:auto;z-index:5;padding:16px;border:2px solid #f4c769;border-radius:18px;background:#270b37f5;box-shadow:0 15px 50px #000b;color:#ffe7a4}
+		.chat.show{display:block}.chat h2{margin:0 0 10px;font-size:20px}.line{background:#451258;padding:9px 11px;border-radius:12px;margin:6px 0;color:#fff}.line.me{background:#74411e}
+		.status{font-size:13px;margin:8px 0;color:#f8d48d}.fallback{display:flex;gap:7px}.fallback input{min-width:0;flex:1;padding:10px;border-radius:8px;border:1px solid #e6c77e;background:#fff;color:#24122a}.fallback button,.close-chat{background:#f3c15e;color:#26152e;border:0;border-radius:8px;padding:8px 12px;font-weight:bold;cursor:pointer}
+		.close-chat{float:right}.lyrics{white-space:pre-wrap;background:#371449;padding:10px;border-radius:8px}
+		.notice{display:none}
+		@media(max-width:700px){.chat{max-height:68dvh;padding:12px}.chat h2{font-size:17px}}
+		@media(prefers-reduced-motion:reduce){.hotspot{transition:none}}
+		</style></head><body><main><div class="stage">
+		<img class="stage-art" src="cezarito-wzor.png" alt="CEZARITO — osiołek DJ, złoty mikrofon i sześć purpurowych przycisków 3D">
+		<div class="occasions" id="occasions">
+		<button class="occasion hotspot" data-o="Urodziny" aria-label="Urodziny" title="Urodziny"></button>
+		<button class="occasion hotspot" data-o="Rocznica" aria-label="Rocznica" title="Rocznica"></button>
+		<button class="occasion hotspot" data-o="Święta" aria-label="Święta" title="Święta"></button>
+		<button class="occasion hotspot" data-o="Ślub" aria-label="Ślub" title="Ślub"></button>
+		<button class="occasion hotspot" data-o="Matura" aria-label="Matura" title="Matura"></button>
+		<button class="occasion hotspot" data-o="Inna okazja" aria-label="Inna okazja" title="Inna okazja"></button>
+		</div><button id="mic" class="hotspot" aria-label="Rozpocznij rozmowę głosową" title="Rozpocznij rozmowę"><span id="micLabel"></span></button><div id="hint"></div></div>
+		<section id="chat" class="chat" aria-live="polite"><button class="close-chat" id="closeChat" type="button" aria-label="Zamknij rozmowę">✕</button><h2>🎙️ Rozmowa z Cezarito</h2><div id="messages"></div><div id="status" class="status"></div><form id="fallback" class="fallback show"><input id="typed" placeholder="Wpisz odpowiedź" aria-label="Twoja odpowiedź"><button>Wyślij</button></form><div id="lyrics" class="lyrics" hidden></div></section>
+		<p class="notice">Wersja demonstracyjna. Przyciski i mikrofon są klikalne. Rozmowa z AI wymaga uruchomienia serwera oraz klucza API; generowanie muzyki nie jest jeszcze podłączone.</p></main><script>
+		const $=id=>document.getElementById(id);let occasion='Inna okazja',history=[],busy=false,done=false,recognition=null,started=false,voice=null,listenRequested=false;
+		function line(msg,me=false){const d=document.createElement('div');d.className='line'+(me?' me':'');d.textContent=(me?'Ty: ':'Cezarito: ')+msg;$('messages').appendChild(d);d.scrollIntoView({block:'nearest',behavior:'smooth'});}
+		function status(s){$('status').textContent=s;$('hint').textContent=s;}
+		function choose(o){occasion=o;document.querySelectorAll('.occasion').forEach(b=>b.classList.toggle('active',b.dataset.o===o));history=[];started=false;done=false;stopListening();if('speechSynthesis' in window)speechSynthesis.cancel();$('chat').classList.remove('show');$('messages').replaceChildren();$('lyrics').hidden=true;$('fallback').classList.remove('show');$('micLabel').innerHTML='Naciśnij i porozmawiaj';status('Wybrano: '+o+'. Naciśnij duży mikrofon.');}
+		document.querySelectorAll('.occasion').forEach(b=>b.onclick=()=>choose(b.dataset.o));
+		function initVoice(){if(!('speechSynthesis' in window))return;const vs=speechSynthesis.getVoices();voice=vs.find(v=>v.lang.toLowerCase().startsWith('pl')&&/male|męsk|adam|marek|jan/i.test(v.name))||vs.find(v=>v.lang.toLowerCase().startsWith('pl'))||null;}
+		if('speechSynthesis' in window){speechSynthesis.onvoiceschanged=initVoice;initVoice();}
+		function speak(s,then){if(!('speechSynthesis' in window)){then?.();return;}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang='pl-PL';u.rate=.95;u.pitch=.93;if(voice)u.voice=voice;u.onend=()=>then?.();u.onerror=()=>then?.();speechSynthesis.speak(u);}
+		function stopListening(){listenRequested=false;if(recognition){try{recognition.abort()}catch(e){} recognition=null;}$('mic').classList.remove('listening');}
+		function listen(){if(busy||done)return;if(!window.isSecureContext){status('Mikrofon wymaga HTTPS. Możesz wpisać odpowiedź.');return;}const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){status('Chrome nie udostępnia rozpoznawania mowy. Możesz wpisać odpowiedź.');$('fallback').classList.add('show');return;}stopListening();const r=new SR();recognition=r;r.lang='pl-PL';r.interimResults=false;r.continuous=false;r.maxAlternatives=1;listenRequested=true;r.onresult=e=>{const txt=e.results[0][0].transcript.trim();stopListening();if(txt)send(txt);};r.onerror=e=>{stopListening();status('Mikrofon: '+e.error+'. Sprawdź zgodę w Chrome lub wpisz odpowiedź.');$('fallback').classList.add('show');};r.onend=()=>{$('mic').classList.remove('listening');if(listenRequested){listenRequested=false;status('Nie usłyszałem odpowiedzi. Naciśnij mikrofon ponownie.');$('fallback').classList.add('show');}};try{r.start();$('mic').classList.add('listening');status('Słucham... Powiedz swoją odpowiedź.');}catch(e){stopListening();status('Nie udało się włączyć mikrofonu.');$('fallback').classList.add('show');}}
+		async function ai(){busy=true;status('Cezarito myśli...');try{const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({occasion,history})});const data=await res.json();if(!res.ok)throw Error(data.error||'Błąd połączenia');history.push({role:'assistant',content:JSON.stringify(data)});line(data.reply||'');if(data.ready&&data.lyrics){done=true;$('lyrics').hidden=false;$('lyrics').textContent=data.lyrics+'\n\nStyl muzyczny: '+data.style;status('Tekst gotowy. Możesz teraz wygenerować utwór z wokalem.');speak(data.reply);$('micLabel').innerHTML='Tekst piosenki<br>jest gotowy';}else{status('Cezarito odpowiada...');speak(data.reply||'',()=>{if(!done)listen();});}}catch(e){line('Nie mogę teraz połączyć się z AI: '+e.message);status('Sprawdź konfigurację serwera.');$('fallback').classList.add('show');}finally{busy=false;}}
+		async function send(t){if(busy||done)return;line(t,true);history.push({role:'user',content:t});await ai();}
+		$('mic').onclick=()=>{if(busy)return;if(!started){started=true;$('chat').classList.add('show');line('Cześć! Jestem Cezarito. Przygotujemy wyjątkową piosenkę!');history.push({role:'user',content:'Rozpocznij rozmowę. Wybrana okazja: '+occasion+'. Zadaj pierwsze krótkie pytanie.'});ai();}else if(done){status('Tekst jest gotowy. Aby zacząć nową piosenkę, wybierz okazję.');}else if(recognition){stopListening();status('Nasłuchiwanie zatrzymane.');}else{speechSynthesis?.cancel();listen();}};
+		$('fallback').onsubmit=e=>{e.preventDefault();const t=$('typed').value.trim();if(t){$('typed').value='';stopListening();send(t);}};
+		$('closeChat').onclick=()=>$('chat').classList.remove('show');
+		fetch('/health').then(r=>r.json()).then(d=>{if(!d.ai_configured)status('Wersja testowa: administrator musi podłączyć klucz OpenAI na serwerze.');}).catch(()=>status('Otwórz stronę przez serwer HTTPS — nie jako lokalny plik.'));
+		</script><script src="music.js"></script></body></html>
