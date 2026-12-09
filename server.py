@@ -1,5 +1,6 @@
 """Private CEZARITO prototype. No real payment or music generation."""
 import os, json, time, secrets, hmac, threading, urllib.request, urllib.error
+from urllib.parse import urlsplit
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,16 +50,30 @@ def ask_ai(occasion, history):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args): pass
+    def log_request(self, code='-', size='-'):
+        path = urlsplit(self.path).path
+        safe_paths = {'/', '/index.html', '/osiolek.webp', '/health', '/api/start', '/api/chat', '/api/checkout', '/api/pay-test', '/favicon.ico'}
+        print(f'HTTP {self.command} {path if path in safe_paths else "[other]"} {code}', flush=True)
+    def do_HEAD(self):
+        self.do_GET()
     def headers_common(self):
         self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('X-Frame-Options','DENY'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     def send_bytes(self,code,raw,typ):
-        self.send_response(code); self.headers_common(); self.send_header('Content-Type',typ); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        self.send_response(code); self.headers_common(); self.send_header('Content-Type',typ); self.send_header('Content-Length',str(len(raw))); self.end_headers()
+        if self.command != 'HEAD':
+            try: self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError): pass
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
-        if self.path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':False,'packages':PACKAGES})
+        path = urlsplit(self.path).path
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':False,'packages':PACKAGES})
         static={'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/osiolek.webp':('osiolek.webp','image/webp')}
-        if self.path not in static: return self.out(404,{'error':'Nie znaleziono.'})
-        name,typ=static[self.path]; self.send_bytes(200,(ROOT/name).read_bytes(),typ)
+        if path == '/favicon.ico': return self.send_bytes(204,b'','image/x-icon')
+        if path not in static: return self.out(404,{'error':'Nie znaleziono.'})
+        name,typ=static[path]
+        try: raw=(ROOT/name).read_bytes()
+        except OSError: return self.out(503,{'error':'Brak pliku aplikacji.'})
+        self.send_bytes(200,raw,typ)
     def do_POST(self):
         if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test'): return self.out(404,{'error':'Nie znaleziono.'})
         try:
