@@ -1,13 +1,14 @@
 """Private CEZARITO prototype. No real payment or music generation."""
 import os, json, time, secrets, hmac, threading, urllib.request, urllib.error
 from urllib.parse import urlsplit
+import io
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 OCCASIONS = {'Urodziny','Imieniny','Rocznica','Wesele','Kolęda','Inna okazja'}
-PACKAGES = {'standard': {'name':'Standard','price':1999,'description':'Jedna piosenka, MP3'}, 'premium': {'name':'Premium','price':3999,'description':'Dwie wersje, okładka'}, 'royal': {'name':'Royal VIP','price':6999,'description':'Trzy wersje, dedykacja, kartka i teledysk'}}
+PACKAGES = {'standard': {'name':'Standard','price':1999,'description':'Jedna piosenka, MP3'}, 'premium': {'name':'Premium','price':3999,'description':'Dwie wersje, okładka'}, 'royal': {'name':'Royal VIP','price':6999,'description':'Dwie wersje, dedykacja, kartka i teledysk'}}
 KEY = os.getenv('OPENAI_API_KEY','').strip()
 PASSWORD = os.getenv('CEZARITO_TEST_PASSWORD','')
 MODE = 'ai' if KEY and PASSWORD else 'demo'
@@ -19,6 +20,20 @@ AI_CALLS = deque()
 TTL = 3600
 MAX_SESSIONS = 200
 MAX_TURNS = 14
+DEMO_AUDIO = {}
+def load_demo_audio():
+    for n in (1,2):
+        url=os.getenv('CEZARITO_DEMO_MP3_'+str(n),'')
+        if not url: continue
+        try:
+            with urllib.request.urlopen(url,timeout=20) as r:
+                raw=r.read(20000001)
+            if 1000<len(raw)<=20000000 and (raw.startswith(b'ID3') or raw[0]==255):
+                DEMO_AUDIO[n]=raw
+                print('Demo MP3 ready:',n,len(raw),flush=True)
+        except Exception:
+            print('Demo MP3 unavailable:',n,flush=True)
+
 
 def trim(q, now, seconds):
     while q and q[0] <= now-seconds: q.popleft()
@@ -57,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
     def headers_common(self):
-        self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('X-Frame-Options','DENY'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('X-Frame-Options','DENY'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     def send_bytes(self,code,raw,typ):
         self.send_response(code); self.headers_common(); self.send_header('Content-Type',typ); self.send_header('Content-Length',str(len(raw))); self.end_headers()
         if self.command != 'HEAD':
@@ -66,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':False,'packages':PACKAGES})
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':False,'demo_tracks':len(DEMO_AUDIO),'packages':PACKAGES})
         static={'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/osiolek.webp':('osiolek.webp','image/webp')}
         if path == '/favicon.ico': return self.send_bytes(204,b'','image/x-icon')
         if path not in static: return self.out(404,{'error':'Nie znaleziono.'})
@@ -75,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError: return self.out(503,{'error':'Brak pliku aplikacji.'})
         self.send_bytes(200,raw,typ)
     def do_POST(self):
-        if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test'): return self.out(404,{'error':'Nie znaleziono.'})
+        if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test','/api/demo-audio'): return self.out(404,{'error':'Nie znaleziono.'})
         try:
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=12000: return self.out(413,{'error':'Nieprawidłowy rozmiar zapytania.'})
@@ -100,6 +115,14 @@ class Handler(BaseHTTPRequestHandler):
             if not s or now-s['updated']>TTL: return self.out(401,{'error':'Sesja wygasła. Zacznij od nowa.'})
             s['updated']=now
             if s['busy']: return self.out(409,{'error':'Poprzednia odpowiedź jest jeszcze przetwarzana.'})
+            if self.path=='/api/demo-audio':
+                order=s['order']
+                n=data.get('track')
+                if not order or order['status']!='paid_test' or type(n) is not int or n not in (1,2) or (n==2 and order['package']=='standard'):
+                    return self.out(403,{'error':'Nagranie niedostępne w tym pakiecie.'})
+                raw=DEMO_AUDIO.get(n)
+                if raw is None: return self.out(503,{'error':'Nagranie demonstracyjne chwilowo niedostępne.'})
+                return self.send_bytes(200,raw,'audio/mpeg')
             if self.path=='/api/checkout':
                 if not s['result']: return self.out(409,{'error':'Najpierw przygotuj tekst.'})
                 pkg=data.get('package');
@@ -111,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                 order=s['order']
                 if not order or data.get('order_id')!=order['id']: return self.out(409,{'error':'Brak prawidłowego zamówienia.'})
                 order['status']='paid_test'
-                return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],'music_status':'not_connected'})
+                return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],'music_status':'demo_only','tracks':[n for n in (1,2) if n in DEMO_AUDIO and (n==1 or order['package']!='standard')]})
             if s['result']: return self.out(409,{'error':'Tekst jest już gotowy.'})
             msg=data.get('message');
             if not isinstance(msg,str) or not 1<=len(msg.strip())<=1000: return self.out(400,{'error':'Wpisz od 1 do 1000 znaków.'})
@@ -132,4 +155,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     port=int(os.getenv('PORT','8000')); print(f'CEZARITO {MODE}: http://localhost:{port}',flush=True)
+    threading.Thread(target=load_demo_audio,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',port),Handler).serve_forever()
