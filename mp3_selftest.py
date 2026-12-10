@@ -15,6 +15,15 @@ def main():
             assert not response['ready'] and response['reply']==server.QUESTIONS[i], ('intake stage',i)
             history.append({'role':'assistant','content':json.dumps(response,ensure_ascii=False)})
     print('CHAT_SELFTEST PASS: five AI-mode intake questions without upstream dependency',flush=True)
+    history.append({'role':'user','content':'Tak, przygotuj proszę dla mnie tekst piosenki'})
+    import os
+    if os.getenv('CEZARITO_AI_SMOKE_TEST')=='1' and server.KEY:
+        try:
+            real=server.ask_ai('Urodziny',history)
+            assert real['ready'] and len(real['lyrics'])>40
+            print('LYRIC_LIVE_SELFTEST PASS: real personalized lyrics from OpenAI',flush=True)
+        except Exception as e:
+            print('LYRIC_LIVE_SELFTEST FAIL: '+type(e).__name__,flush=True)
     server.MODE='demo'
     server.PASSWORD=secrets.token_urlsafe(24)
     server.OPERATOR_KEY=secrets.token_urlsafe(32)
