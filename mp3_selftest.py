@@ -56,6 +56,11 @@ def main():
         finally: conn.close()
     try:
         assert req('/health')['version']=='4.0'
+        assert req('/health?probe=1')['ok']
+        for path in ('/server.py','/README.txt','/.env','/.git/config','/music_agent.py'): req(path,expected=404)
+        req('/api/start',{'occasion':'Urodziny','password':'wrong'},expected=403)
+        req('/api/chat',{'message':'test'},expected=401)
+        print('SECURITY_SELFTEST PASS: source denylist, password, unauthorized session, health query',flush=True)
         req('/suno/connect',expected=404)
         token=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
         for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']):

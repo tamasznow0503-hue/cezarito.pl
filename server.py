@@ -22,6 +22,9 @@ LOCK = threading.RLock()
 SESSIONS = {}
 ATTEMPTS = deque()
 AI_CALLS = deque()
+AI_DAILY = deque()
+START_BY_IP = {}
+DEFAULT_MODEL = 'gpt-6-luna'
 TTL = 86400
 OPERATOR_KEY = os.getenv("CEZARITO_OPERATOR_KEY", "")
 MAX_AUDIO = 12 * 1024 * 1024
@@ -166,9 +169,14 @@ def ask_ai(occasion, history):
         with LOCK:
             now=time.monotonic(); trim(AI_CALLS,now,3600)
             if len(AI_CALLS)>=60: raise ValueError('Osiągnięto godzinowy limit AI w wersji testowej.')
+            trim(AI_DAILY,now,86400)
+            if len(AI_DAILY)>=180: raise ValueError('Osiągnięto dzienny limit AI w wersji testowej.')
             AI_CALLS.append(now)
+            AI_DAILY.append(now)
         suffix='\nZwróć wyłącznie JSON z niepustymi polami lyrics (pełny wielowersowy tekst) i style (krótki opis muzyczny).' if attempt==0 else '\nZwróć wyłącznie kompletny wielowersowy tekst piosenki, jako zwykły tekst.'
-        payload={'model':os.getenv('OPENAI_MODEL','gpt-4o-mini'),'messages':[{'role':'system','content':instruction+suffix},{'role':'user','content':user}],'max_tokens':2000}
+        model=os.getenv('OPENAI_MODEL',DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        payload={'model':model,'messages':[{'role':'system','content':instruction+suffix},{'role':'user','content':user}],'max_completion_tokens':3500,'store':False}
+        if model.startswith('gpt-6-luna'): payload['reasoning_effort']='none'
         if attempt==0: payload['response_format']={'type':'json_object'}
         req=urllib.request.Request('https://api.openai.com/v1/chat/completions',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
         print('LYRIC_AI request attempt='+str(attempt+1),flush=True)
@@ -217,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload','storage':'sqlite_local','persistent_volume_configured':bool(os.getenv('CEZARITO_STORE_PATH'))})
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'ai_configured':bool(KEY and PASSWORD),'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload','storage':'sqlite_local','persistent_volume_configured':bool(os.getenv('CEZARITO_STORE_PATH'))})
         if path in ('/demo-mp3','/demo-mp3/1.mp3','/demo-mp3/2.mp3'):
             with LOCK:
                 demo=SESSIONS.get('internal-demo-sample',{})
@@ -290,15 +298,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test','/api/music-status','/api/music-audio'): return self.out(404,{'error':'Nie znaleziono.'})
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=12000: return self.out(413,{'error':'Nieprawidłowy rozmiar zapytania.'})
+            if size<=0: return self.out(400,{'error':'Puste zapytanie.'})
+            if size>12000: return self.out(413,{'error':'Zapytanie jest za duże.'})
             if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.out(415,{'error':'Wymagany JSON.'})
-            data=json.loads(self.rfile.read(size)); assert isinstance(data,dict)
+            self.connection.settimeout(20)
+            data=json.loads(self.rfile.read(size))
+            if not isinstance(data,dict): raise ValueError('invalid_body')
         except Exception: return self.out(400,{'error':'Nieprawidłowe dane.'})
         if self.path=='/api/start':
             with LOCK:
                 now=time.monotonic(); trim(ATTEMPTS,now,60)
                 if len(ATTEMPTS)>=40: return self.out(429,{'error':'Za dużo prób. Spróbuj za minutę.'})
                 ATTEMPTS.append(now)
+                # Limit the observed network peer; behind a proxy this may be shared.
+                for ip,q in list(START_BY_IP.items()):
+                    trim(q,now,60)
+                    if not q: del START_BY_IP[ip]
+                q=START_BY_IP.setdefault(self.client_address[0],deque())
+                if len(q)>=12: return self.out(429,{'error':'Za dużo prób z tego połączenia.'})
+                q.append(now)
+                if KEY and not PASSWORD: return self.out(503,{'error':'Administrator musi ustawić hasło testowe.'})
                 if PASSWORD and not hmac.compare_digest(str(data.get('password','')).encode(),PASSWORD.encode()): return self.out(403,{'error':'Nieprawidłowe hasło testowe.'})
                 if not isinstance(data.get('occasion'),str) or data['occasion'] not in OCCASIONS: return self.out(400,{'error':'Wybierz okazję.'})
                 for token,s in list(SESSIONS.items()):
