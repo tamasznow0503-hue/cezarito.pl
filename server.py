@@ -53,6 +53,25 @@ def demo(occasion, history):
     text=f'Dla {name} — {occasion}\n\n[Zwrotka 1]\nNiech ten dzień przyniesie jasny blask,\nniech melodia połączy dziś nas.\n\n[Refren]\nDla Ciebie dziś płynie ta piosenka,\nniech o dobrych chwilach przypomina.\n\n[Zwrotka 2]\nŻyczenia od serca: {wish}.\n\n[Refren]\nDla Ciebie dziś płynie ta piosenka,\nniech o dobrych chwilach przypomina.'
     return dict(reply='Przykładowy fragment jest gotowy. Wybierz pakiet, aby przetestować zamówienie.',ready=True,lyrics=text,style='Przykładowa popowa ballada (szablon demo)')
 
+QUESTIONS = [
+    'Dla kogo przygotujemy piosenkę? Podaj imię lub imiona.',
+    'Kim jest dla Ciebie ta osoba?',
+    'Co szczególnego chcesz wspomnieć w piosence? Może hobby, wspomnienie albo zabawną cechę?',
+    'Jakie życzenia chcesz przekazać?',
+    'Mam już wszystko. Mam przygotować tekst piosenki?'
+]
+CONFIRM = QUESTIONS[-1]
+
+def question_reply(reply):
+    return {'reply':reply,'ready':False,'lyrics':'','style':''}
+
+def confirmed(text):
+    import re
+    words=re.findall(r'\w+',text.lower())
+    if any(w in ('nie','stop','czekaj','poczekaj') for w in words):
+        return False
+    return ' '.join(words) in ('tak','tak proszę','tak poproszę','tak oczywiście','tak przygotuj','tak przygotuj tekst','tak przygotuj piosenkę','tak stwórz','tak stwórz piosenkę','jasne','oczywiście','zgoda','poproszę','proszę','dobrze','twórz','przygotuj','przygotuj tekst','przygotuj piosenkę','stwórz','stwórz piosenkę','możesz','tak możesz','tak działaj','działaj','zrób','tak zrób','zrób piosenkę')
+
 def normalize_ai_response(obj):
     if not isinstance(obj,dict):
         raise ValueError('not_object')
@@ -75,15 +94,41 @@ def ask_ai(occasion, history):
     if len(history)==1 and history[0].get('content')=='Rozpocznij rozmowę o wybranej okazji.':
         return {'reply':'Dla kogo przygotujemy piosenkę? Podaj imię lub imiona.','ready':False,'lyrics':'','style':''}
     if MODE=='demo': return demo(occasion,history)
+    answers=[x['content'] for x in history if x['role']=='user'][1:]
+    previous=''
+    for entry in reversed(history[:-1]):
+        if entry['role']=='assistant':
+            try: previous=json.loads(entry['content']).get('reply','')
+            except (ValueError,AttributeError): pass
+            break
+    final_stage=len(answers)>=5 and previous.endswith(CONFIRM) and confirmed(answers[-1])
+    if len(answers)>=4 and not final_stage:
+        return question_reply(CONFIRM if len(answers)==4 else 'Dobrze. Jeśli chcesz już przygotować tekst, odpowiedz „tak”. '+CONFIRM)
+    next_question=QUESTIONS[min(len(answers),4)]
     with LOCK:
         now=time.monotonic(); trim(AI_CALLS,now,3600)
         if len(AI_CALLS)>=60: raise ValueError('Osiągnięto godzinowy limit AI w wersji testowej.')
         AI_CALLS.append(now)
-    payload={'model':os.getenv('OPENAI_MODEL','gpt-4o-mini'),'messages':[{'role':'system','content':SYSTEM+' Okazja: '+occasion}]+history,'response_format':{'type':'json_object'},'max_tokens':2000,'temperature':0.75}
+    if final_stage:
+        instruction=SYSTEM+' Użytkownik potwierdził przygotowanie tekstu. Teraz zwróć JSON z pełnym tekstem piosenki w polu lyrics (string), style (string), ready=true i krótką wypowiedzią reply. Nie zadawaj dalszych pytań. Okazja: '+occasion
+    else:
+        instruction=SYSTEM+' Jesteśmy na etapie zbierania informacji. Zwróć JSON z krótką, naturalną reakcją w reply oraz pytaniem o następującą informację: '+next_question+' Ustaw ready=false, lyrics i style jako puste napisy. Nie deklaruj gotowości utworu. Okazja: '+occasion
+    payload={'model':os.getenv('OPENAI_MODEL','gpt-4o-mini'),'messages':[{'role':'system','content':instruction}]+history,'response_format':{'type':'json_object'},'max_tokens':2000,'temperature':0.75}
     req=urllib.request.Request('https://api.openai.com/v1/chat/completions',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(req,timeout=50) as r: obj=json.loads(json.load(r)['choices'][0]['message']['content'])
-        return normalize_ai_response(obj)
+        if not final_stage:
+            try:
+                result=normalize_ai_response(obj)
+                if not result['ready'] and '?' in result['reply'] and 'gotowy' not in result['reply'].lower() and 'gotowa' not in result['reply'].lower() and 'przygotować tekst' not in result['reply'].lower():
+                    return result
+            except ValueError:
+                pass
+            print('AI intake fallback: stage',len(answers),flush=True)
+            return question_reply(next_question)
+        if isinstance(obj,dict) and isinstance(obj.get('lyrics'),str) and obj['lyrics'].strip():
+            obj={**obj,'ready':True,'reply':'Tekst jest gotowy. Wybierz pakiet testowy.'}
+        return normalize_ai_response(obj) if isinstance(obj,dict) and obj.get('ready') is True else question_reply('Nie udało się przygotować pełnego tekstu. '+CONFIRM)
     except urllib.error.HTTPError as e:
         print('OpenAI upstream HTTP status:',e.code,flush=True)
         if e.code in (401,403): message='AI: problem z autoryzacją. Skontaktuj się z administratorem.'
@@ -97,7 +142,9 @@ def ask_ai(occasion, history):
     except ValueError as e:
         reason=str(e) if str(e) in ('not_object','invalid_ready','invalid_reply','missing_lyrics') else 'invalid_json'
         print('OpenAI response validation:',reason,flush=True)
-        raise ValueError('AI zwróciło nieprawidłową odpowiedź. Spróbuj ponownie.') from None
+        if not final_stage:
+            return question_reply(next_question)
+        raise ValueError('AI nie zwróciło pełnego tekstu. Naciśnij Spróbuj ponownie.') from None
     except Exception as e:
         print('OpenAI response processing failure:',type(e).__name__,flush=True)
         raise ValueError('AI zwróciło nieprawidłową odpowiedź. Spróbuj ponownie.') from None
