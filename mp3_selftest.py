@@ -16,6 +16,14 @@ def main():
             history.append({'role':'assistant','content':json.dumps(response,ensure_ascii=False)})
     print('CHAT_SELFTEST PASS: five AI-mode intake questions without upstream dependency',flush=True)
     history.append({'role':'user','content':'Tak, przygotuj proszę dla mnie tekst piosenki'})
+    import io
+    fake_song='[Zwrotka 1]\nDziś dla Testu świat się śmieje\nMuzyka płynie przez nasz dom\nPrzyjaciel daje nam nadzieję\nNiech dobry los otacza go\n[Refren]\nNiech każdy dzień przynosi radość\nNiech spełnią się życzenia dziś'
+    def completion(content):
+        return io.BytesIO(json.dumps({'choices':[{'message':{'content':content},'finish_reason':'stop'}]}).encode())
+    with patch.object(server.urllib.request,'urlopen',side_effect=[completion('{"lyrics":""}'),completion(fake_song)]):
+        result=server.ask_ai('Urodziny',history)
+        assert result['ready'] and result['lyrics']==fake_song
+    print('LYRIC_RETRY_SELFTEST PASS: empty JSON then complete plain-text song',flush=True)
     import os
     if os.getenv('CEZARITO_AI_SMOKE_TEST')=='1' and server.KEY:
         try:
