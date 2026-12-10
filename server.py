@@ -170,10 +170,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload'})
+        if path in ('/demo-mp3','/demo-mp3/1.mp3','/demo-mp3/2.mp3'):
+            with LOCK:
+                demo=SESSIONS.get('internal-demo-sample',{})
+                music=demo.get('music',{})
+                if music.get('state')!='ready': return self.out(404,{'error':'Nagrania demonstracyjne jeszcze niedostępne.'})
+                if path.endswith('.mp3'):
+                    n=int(path.split('/')[-1][0]); return self.send_bytes(200,music['tracks'][n],'audio/mpeg')
+                page='<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cezarito — gotowa piosenka</title><main style="font:18px system-ui;max-width:640px;margin:30px auto;padding:20px"><h1>CEZARITO</h1><h2>Niech ten dzień gra</h2><p>Gotowe nagrania demonstracyjne</p>'+''.join(f'<section><h3>Wersja {n}</h3><audio controls preload="metadata" src="/demo-mp3/{n}.mp3" style="width:100%"></audio><p><a href="/demo-mp3/{n}.mp3" download="Cezarito-wersja-{n}.mp3">Pobierz MP3 – wersja {n}</a></p></section>' for n in (1,2))+'<a href="/">Wróć do CEZARITO</a></main></html>'
+                return self.send_bytes(200,page.encode(),'text/html; charset=utf-8')
         if path=='/api/operator/orders':
             if not self.operator_allowed(): return self.out(403,{'error':'Brak dostępu.'})
             with LOCK:
-                return self.out(200,{'orders':[{'order':x['order'],'occasion':x['occasion'],'lyrics':x['result']['lyrics'],'style':x['result']['style'],**music_view(x)} for x in SESSIONS.values() if x['order'] and x['order']['status']=='paid_test']})
+                return self.out(200,{'orders':[{'order':x['order'],'occasion':x['occasion'],'lyrics':x['result']['lyrics'],'style':x['result']['style'],**music_view(x)} for x in SESSIONS.values() if x['order'] and x['order']['status']=='paid_test' and x['order']['id']!='TEST-CE2A12100001']})
         static={'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/osiolek.webp':('osiolek.webp','image/webp')}
         if path == '/favicon.ico': return self.send_bytes(204,b'','image/x-icon')
         if path not in static: return self.out(404,{'error':'Nie znaleziono.'})
@@ -187,6 +196,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def operator_upload(self):
         if not self.operator_allowed(): return self.out(403,{'error':'Brak dostępu.'})
+        if self.path=='/api/operator/demo':
+            with LOCK:
+                target=SESSIONS.get('internal-demo-sample')
+                if target is None:
+                    target={'occasion':'Urodziny','history':[],'updated':time.monotonic(),'busy':False,'result':{'lyrics':'Przykładowy utwór: Niech ten dzień gra','style':'Polski pop'},'order':{'id':'TEST-CE2A12100001','package':'premium','price':0,'status':'paid_test'}}
+                    start_music(target)
+                    SESSIONS['internal-demo-sample']=target
+                return self.out(200,{'order':target['order'],**music_view(target)})
         match=re.fullmatch(r'/api/operator/orders/(TEST-[A-F0-9]{12})/tracks/([12])',self.path)
         if not match: return self.out(404,{'error':'Nie znaleziono.'})
         order_id,n=match.group(1),int(match.group(2))
@@ -231,11 +248,12 @@ class Handler(BaseHTTPRequestHandler):
                 if PASSWORD and not hmac.compare_digest(str(data.get('password','')).encode(),PASSWORD.encode()): return self.out(403,{'error':'Nieprawidłowe hasło testowe.'})
                 if not isinstance(data.get('occasion'),str) or data['occasion'] not in OCCASIONS: return self.out(400,{'error':'Wybierz okazję.'})
                 for token,s in list(SESSIONS.items()):
-                    if now-s['updated']>TTL and not s['busy']: del SESSIONS[token]
+                    if token!='internal-demo-sample' and now-s['updated']>TTL and not s['busy']: del SESSIONS[token]
                 if len(SESSIONS)>=MAX_SESSIONS: return self.out(429,{'error':'Limit sesji testowych.'})
                 token=secrets.token_urlsafe(32); s={'occasion':data['occasion'],'history':[],'updated':now,'busy':False,'result':None,'order':None}; SESSIONS[token]=s
             return self.out(200,{'token':token})
         token=self.headers.get('Authorization','').removeprefix('Bearer ')
+        if token=='internal-demo-sample': return self.out(403,{'error':'Brak dostępu.'})
         with LOCK:
             s=SESSIONS.get(token); now=time.monotonic()
             if not s or now-s['updated']>TTL: return self.out(401,{'error':'Sesja wygasła. Zacznij od nowa.'})
