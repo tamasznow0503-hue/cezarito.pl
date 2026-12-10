@@ -1,6 +1,8 @@
 """Private CEZARITO prototype. No real payment or music generation."""
 import os, json, time, secrets, hmac, threading, urllib.request, urllib.error
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
+import html
+import suno_bridge
 import io
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,23 +22,41 @@ AI_CALLS = deque()
 TTL = 3600
 MAX_SESSIONS = 200
 MAX_TURNS = 14
-DEMO_AUDIO = {}
-def load_demo_audio():
-    for n in (1,2):
-        url=os.getenv('CEZARITO_DEMO_MP3_'+str(n),'')
-        if not url: continue
-        try:
-            with urllib.request.urlopen(url,timeout=20) as r:
-                raw=r.read(20000001)
-            if 1000<len(raw)<=20000000 and (raw.startswith(b'ID3') or raw[0]==255):
-                DEMO_AUDIO[n]=raw
-                print('Demo MP3 ready:',n,len(raw),flush=True)
-            else:
-                print('Demo MP3 invalid payload:',n,flush=True)
-        except urllib.error.HTTPError as e:
-            print('Demo MP3 upstream HTTP status:',n,e.code,flush=True)
-        except Exception as e:
-            print('Demo MP3 unavailable:',n,type(e).__name__,flush=True)
+def owner_page(message, form=True):
+    return ('<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CEZARITO Suno</title><body style="font:18px system-ui;background:#291039;color:white;padding:24px"><h1>Połączenie właściciela z Suno</h1><p>'+html.escape(message)+'</p>'+('<form method="post" action="/suno/connect"><p>Kod właściciela: <input type="password" name="pair" required maxlength="200" autocomplete="off"></p><p><label><input type="checkbox" name="approve" value="yes" required> Zgadzam się na jedną generację dwóch utworów z moich kredytów Suno.</label></p><button>Połącz Suno</button></form>' if form else '')+'<p><a style="color:#ffd783" href="/">Wróć do CEZARITO</a></p></body></html>').encode()
+
+def music_view(s):
+    m=s.get('music',{})
+    return {'music_status':m.get('state','waiting_auth'),'tracks':sorted(m.get('tracks',{})),'error':m.get('error','')}
+
+def music_job(s, order_id, lyrics, style):
+    def update(state):
+        with LOCK:
+            s['music']['state']=state
+            s['updated']=time.monotonic()
+    try:
+        tracks=suno_bridge.generate(lyrics,style,order_id,update)
+        if set(tracks)!={1,2}: raise ValueError('incomplete_tracks')
+        with LOCK:
+            s['music'].update(state='ready',tracks=tracks)
+            s['updated']=time.monotonic()
+        print('Suno: both MP3 files received',flush=True)
+    except Exception as e:
+        print('Suno generation failed:',type(e).__name__,flush=True)
+        with LOCK:
+            s['music'].update(state='error',error='Nie udało się zakończyć generowania lub pobierania. Sprawdź konfigurację i kredyty Suno.')
+            s['updated']=time.monotonic()
+
+def start_music(s):
+    m=s.setdefault('music',{'state':'waiting_auth','tracks':{}})
+    if m['state']!='waiting_auth' or not suno_bridge.connected(): return
+    if not PASSWORD:
+        m.update(state='error',error='Wymagane zabezpieczenie testowe.');return
+    err=suno_bridge.reserve()
+    if err:
+        m.update(state='error',error=err);return
+    m['state']='queued'
+    threading.Thread(target=music_job,args=(s,s['order']['id'],s['result']['lyrics'],s['result']['style']),daemon=True).start()
 
 
 def trim(q, now, seconds):
@@ -167,7 +187,19 @@ class Handler(BaseHTTPRequestHandler):
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':False,'demo_tracks':len(DEMO_AUDIO),'packages':PACKAGES})
+        if path=='/suno/connect':
+            return self.send_bytes(200,owner_page('Suno połączone.' if suno_bridge.connected() else 'Wpisz osobny kod właściciela ustawiony na Render.',not suno_bridge.connected()),'text/html; charset=utf-8')
+        if path=='/suno/callback':
+            if self.command!='GET': return self.out(405,{'error':'Wymagany GET.'})
+            q=parse_qs(urlsplit(self.path).query)
+            try:
+                suno_bridge.finish_auth(q.get('code',[''])[0],q.get('state',[''])[0])
+                msg='Suno połączone i sprawdzone. Wróć do CEZARITO.'
+            except Exception as e:
+                print('Suno authorization failed:',type(e).__name__,flush=True)
+                msg='Autoryzacja nieudana. Sprawdź logi serwera.'
+            return self.send_bytes(200,owner_page(msg,False),'text/html; charset=utf-8')
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':suno_bridge.connected(),'packages':PACKAGES,'version':'3.0'})
         static={'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/osiolek.webp':('osiolek.webp','image/webp')}
         if path == '/favicon.ico': return self.send_bytes(204,b'','image/x-icon')
         if path not in static: return self.out(404,{'error':'Nie znaleziono.'})
@@ -176,7 +208,18 @@ class Handler(BaseHTTPRequestHandler):
         except OSError: return self.out(503,{'error':'Brak pliku aplikacji.'})
         self.send_bytes(200,raw,typ)
     def do_POST(self):
-        if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test','/api/demo-audio'): return self.out(404,{'error':'Nie znaleziono.'})
+        if self.path=='/suno/connect':
+            if not PASSWORD or self.headers.get('Origin')!='https://cezarito.pl': return self.out(403,{'error':'Niedozwolone źródło.'})
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=2048: raise ValueError()
+                q=parse_qs(self.rfile.read(size).decode())
+                location=suno_bridge.start_auth(q.get('pair',[''])[0],q.get('approve',[''])[0]=='yes')
+                self.send_response(303);self.headers_common();self.send_header('Location',location);self.send_header('Content-Length','0');self.end_headers();return
+            except Exception as e:
+                print('Suno setup failed:',type(e).__name__,flush=True)
+                return self.send_bytes(400,owner_page('Połączenie nieudane. Sprawdź kod i konfigurację właściciela.'),'text/html; charset=utf-8')
+        if self.path not in ('/api/start','/api/chat','/api/checkout','/api/pay-test','/api/music-status','/api/music-audio'): return self.out(404,{'error':'Nie znaleziono.'})
         try:
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=12000: return self.out(413,{'error':'Nieprawidłowy rozmiar zapytania.'})
@@ -201,13 +244,17 @@ class Handler(BaseHTTPRequestHandler):
             if not s or now-s['updated']>TTL: return self.out(401,{'error':'Sesja wygasła. Zacznij od nowa.'})
             s['updated']=now
             if s['busy']: return self.out(409,{'error':'Poprzednia odpowiedź jest jeszcze przetwarzana.'})
-            if self.path=='/api/demo-audio':
+            if self.path in ('/api/music-status','/api/music-audio'):
                 order=s['order']
+                if not order or order['status']!='paid_test' or data.get('order_id')!=order['id']:
+                    return self.out(403,{'error':'Nieprawidłowe zamówienie.'})
+                if self.path=='/api/music-status':
+                    start_music(s)
+                    return self.out(200,music_view(s))
                 n=data.get('track')
-                if not order or order['status']!='paid_test' or type(n) is not int or n not in (1,2) or (n==2 and order['package']=='standard'):
-                    return self.out(403,{'error':'Nagranie niedostępne w tym pakiecie.'})
-                raw=DEMO_AUDIO.get(n)
-                if raw is None: return self.out(503,{'error':'Nagranie demonstracyjne chwilowo niedostępne.'})
+                if type(n) is not int or n not in (1,2): return self.out(400,{'error':'Nieprawidłowy numer.'})
+                raw=s.get('music',{}).get('tracks',{}).get(n)
+                if raw is None: return self.out(409,{'error':'Nagranie jeszcze niedostępne.'})
                 return self.send_bytes(200,raw,'audio/mpeg')
             if self.path=='/api/checkout':
                 if not s['result']: return self.out(409,{'error':'Najpierw przygotuj tekst.'})
@@ -220,7 +267,8 @@ class Handler(BaseHTTPRequestHandler):
                 order=s['order']
                 if not order or data.get('order_id')!=order['id']: return self.out(409,{'error':'Brak prawidłowego zamówienia.'})
                 order['status']='paid_test'
-                return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],'music_status':'demo_only','tracks':[n for n in (1,2) if n in DEMO_AUDIO and (n==1 or order['package']!='standard')]})
+                start_music(s)
+                return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],**music_view(s)})
             if s['result']: return self.out(409,{'error':'Tekst jest już gotowy.'})
             msg=data.get('message');
             if not isinstance(msg,str) or not 1<=len(msg.strip())<=1000: return self.out(400,{'error':'Wpisz od 1 do 1000 znaków.'})
@@ -241,5 +289,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     port=int(os.getenv('PORT','8000')); print(f'CEZARITO {MODE}: http://localhost:{port}',flush=True)
-    threading.Thread(target=load_demo_audio,daemon=True).start()
+    suno_bridge.announce()
     ThreadingHTTPServer(('0.0.0.0',port),Handler).serve_forever()
