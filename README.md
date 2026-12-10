@@ -19,3 +19,7 @@ Nie kopiuj tokenu zalogowanego ChatGPT ani ciasteczek sesji. Właściciel otwier
 Dokumentacja dostawcy: https://suno.com/mcp oraz https://help.suno.com/en/articles/14551425.
 
 **Status:** kod agenta jest prototypem, jego osobne wdrożenie i autoryzacja nie są potwierdzone. Wersja testowa pozwala na jedno zatwierdzone zamówienie na proces; nie jest automatycznym workerem gotowym do nieograniczonego ruchu. Utrwalenie sesji OAuth, kolejki i plików, bezpieczne ponawianie prób, limity kredytów i realne płatności wymagają dalszych prac. Nie używaj tego prototypu do pobierania prawdziwych płatności.
+
+## Aktualizacja pakietów i zapisu
+
+Standard wymaga jednego pliku, Premium/Royal dwóch. Nagrania oraz opłacone testowo zamówienia są zapisywane w SQLite, klucz sesji jest haszowany. Odzyskiwanie po restarcie procesu jest testowane automatycznie. Domyślna baza `/tmp/cezarito-orders.sqlite3` pozostaje nietrwała w przypadku wymiany instancji Render. Dopiero ustawienie `CEZARITO_STORE_PATH` na faktycznie zamontowanym trwałym woluminie zapewni trwałość między wdrożeniami. Okres przechowywania zamówień testowych: do 7 dni. Płatności pozostają symulowane. Agent nadal wymaga osobnego zatwierdzonego wdrożenia i autoryzacji.

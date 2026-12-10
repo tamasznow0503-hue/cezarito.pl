@@ -20,8 +20,9 @@ def api(path, data=None, mp3=False):
     with provider.OPENER.open(req,timeout=45) as response:
         return json.loads(response.read(1024*1024))
 
-def deliver(order_id, tracks):
-    if set(tracks)!={1,2}: raise ValueError('incomplete_tracks')
+def deliver(order_id, tracks, required=2):
+    if not set(range(1,required+1)).issubset(tracks): raise ValueError('incomplete_tracks')
+    tracks={n:tracks[n] for n in range(1,required+1)}
     for n,raw in tracks.items():
         result=api('/api/operator/orders/'+order_id+'/tracks/'+str(n),raw,True)
     if result.get('music_status')!='ready': raise ValueError('not_ready')
@@ -51,7 +52,7 @@ def production(order_id):
         x=next(o for o in orders if o['order']['id']==order_id and o['music_status']=='queued' and not o['tracks'])
         if provider.reserve(): raise ValueError('not_authorized')
         tracks=provider.generate(x['lyrics'],x['style'],order_id,lambda state:STATE.update(production=state))
-        deliver(order_id,tracks)
+        deliver(order_id,tracks,x.get('required_tracks',2))
         STATE['production']='ready'
         print('PRODUCTION_DELIVERY PASS',flush=True)
     except Exception as e:

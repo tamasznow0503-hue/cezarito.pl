@@ -4,6 +4,9 @@ from urllib.parse import urlsplit, parse_qs
 import html
 import re
 import io
+import sqlite3
+import base64
+import hashlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,9 +28,53 @@ MAX_AUDIO = 12 * 1024 * 1024
 MAX_AUDIO_TOTAL = 96 * 1024 * 1024
 MAX_SESSIONS = 200
 MAX_TURNS = 14
+PAID_TTL = 7 * 86400
+STORE_PATH = os.getenv('CEZARITO_STORE_PATH','/tmp/cezarito-orders.sqlite3')
+STORE_ENABLED = True
+DEMO_KEY = 'internal-demo-sample'
+
+def session_key(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def required_tracks(s):
+    return {1} if (s.get('order') or {}).get('package')=='standard' else {1,2}
+
+def expires(s,now):
+    return now-s['updated']>(PAID_TTL if (s.get('order') or {}).get('status')=='paid_test' else TTL)
+
+def database():
+    path=Path(STORE_PATH)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    conn=sqlite3.connect(path,timeout=10)
+    conn.execute('CREATE TABLE IF NOT EXISTS paid_orders (session TEXT PRIMARY KEY, updated REAL NOT NULL, payload TEXT NOT NULL)')
+    return conn
+
+def persist(key,s):
+    if not STORE_ENABLED or (s.get('order') or {}).get('status')!='paid_test': return
+    obj={k:s[k] for k in ('occasion','result','order','music')}
+    obj['music']={**obj['music'],'tracks':{str(n):base64.b64encode(v).decode('ascii') for n,v in obj['music']['tracks'].items()}}
+    with database() as conn:
+        conn.execute('INSERT OR REPLACE INTO paid_orders(session,updated,payload) VALUES(?,?,?)',(key,time.time(),json.dumps(obj,ensure_ascii=False)))
+
+def restore_orders():
+    if not STORE_ENABLED: return
+    with database() as conn:
+        conn.execute('DELETE FROM paid_orders WHERE updated < ?', (time.time()-PAID_TTL,))
+        rows=conn.execute('SELECT session,updated,payload FROM paid_orders ORDER BY updated DESC LIMIT ?', (MAX_SESSIONS,)).fetchall()
+    total=0
+    for key,updated,payload in rows:
+        obj=json.loads(payload)
+        obj['music']['tracks']={int(n):base64.b64decode(v,validate=True) for n,v in obj['music']['tracks'].items()}
+        size=sum(len(v) for v in obj['music']['tracks'].values())
+        if total+size>MAX_AUDIO_TOTAL: continue
+        total+=size
+        obj.update(history=[],busy=False,updated=time.monotonic()-max(0,time.time()-updated))
+        SESSIONS[key]=obj
+    print('ORDER_STORE restored='+str(len(SESSIONS)),flush=True)
+
 def music_view(s):
     m=s.get('music',{})
-    return {'music_status':m.get('state','queued'),'tracks':sorted(m.get('tracks',{})),'error':m.get('error','')}
+    return {'music_status':m.get('state','queued'),'tracks':sorted(m.get('tracks',{})),'required_tracks':len(required_tracks(s)),'error':m.get('error','')}
 
 def start_music(s):
     s.setdefault('music',{'state':'queued','tracks':{}})
@@ -169,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload'})
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload','storage':'sqlite_local','persistent_volume_configured':bool(os.getenv('CEZARITO_STORE_PATH'))})
         if path in ('/demo-mp3','/demo-mp3/1.mp3','/demo-mp3/2.mp3'):
             with LOCK:
                 demo=SESSIONS.get('internal-demo-sample',{})
@@ -182,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/operator/orders':
             if not self.operator_allowed(): return self.out(403,{'error':'Brak dostępu.'})
             with LOCK:
-                return self.out(200,{'orders':[{'order':x['order'],'occasion':x['occasion'],'lyrics':x['result']['lyrics'],'style':x['result']['style'],**music_view(x)} for x in SESSIONS.values() if x['order'] and x['order']['status']=='paid_test' and x['order']['id']!='TEST-CE2A12100001']})
+                return self.out(200,{'orders':[{'order':x['order'],'occasion':x['occasion'],'lyrics':x['result']['lyrics'],'style':x['result']['style'],**music_view(x)} for x in SESSIONS.values() if x['order'] and x['order']['status']=='paid_test' and x['order']['id']!='TEST-CE2A12100001' and not expires(x,time.monotonic())]})
         static={'/':('index.html','text/html; charset=utf-8'),'/index.html':('index.html','text/html; charset=utf-8'),'/osiolek.webp':('osiolek.webp','image/webp')}
         if path == '/favicon.ico': return self.send_bytes(204,b'','image/x-icon')
         if path not in static: return self.out(404,{'error':'Nie znaleziono.'})
@@ -216,8 +263,10 @@ class Handler(BaseHTTPRequestHandler):
         except OSError: return self.out(400,{'error':'Przerwany transfer.'})
         if len(raw)!=size or not valid_mp3(raw): return self.out(400,{'error':'Nieprawidłowy MP3.'})
         with LOCK:
-            target=next((x for x in SESSIONS.values() if x['order'] and x['order']['id']==order_id and x['order']['status']=='paid_test'),None)
-            if target is None: return self.out(404,{'error':'Brak zamówienia.'})
+            entry=next(((key,x) for key,x in SESSIONS.items() if x['order'] and x['order']['id']==order_id and x['order']['status']=='paid_test' and not expires(x,time.monotonic())),None)
+            if entry is None: return self.out(404,{'error':'Brak zamówienia.'})
+            key,target=entry
+            if n not in required_tracks(target): return self.out(400,{'error':'Numer nagrania nie należy do pakietu.'})
             start_music(target)
             m=target['music']
             if n in m['tracks']:
@@ -226,8 +275,12 @@ class Handler(BaseHTTPRequestHandler):
             total=sum(len(v) for x in SESSIONS.values() for v in x.get('music',{}).get('tracks',{}).values())
             if total+size>MAX_AUDIO_TOTAL: return self.out(507,{'error':'Brak miejsca testowego.'})
             m['tracks'][n]=raw
-            m['state']='ready' if set(m['tracks'])=={1,2} else 'queued'
+            m['state']='ready' if set(m['tracks'])==required_tracks(target) else 'queued'
             target['updated']=time.monotonic()
+            try: persist(key,target)
+            except (OSError,sqlite3.Error):
+                del m['tracks'][n]; m['state']='queued'
+                return self.out(503,{'error':'Nie udało się zapisać nagrania. Ponów dostawę.'})
             return self.out(200,music_view(target))
 
     def do_POST(self):
@@ -248,15 +301,16 @@ class Handler(BaseHTTPRequestHandler):
                 if PASSWORD and not hmac.compare_digest(str(data.get('password','')).encode(),PASSWORD.encode()): return self.out(403,{'error':'Nieprawidłowe hasło testowe.'})
                 if not isinstance(data.get('occasion'),str) or data['occasion'] not in OCCASIONS: return self.out(400,{'error':'Wybierz okazję.'})
                 for token,s in list(SESSIONS.items()):
-                    if token!='internal-demo-sample' and now-s['updated']>TTL and not s['busy']: del SESSIONS[token]
+                    if token!=DEMO_KEY and expires(s,now) and not s['busy']: del SESSIONS[token]
                 if len(SESSIONS)>=MAX_SESSIONS: return self.out(429,{'error':'Limit sesji testowych.'})
-                token=secrets.token_urlsafe(32); s={'occasion':data['occasion'],'history':[],'updated':now,'busy':False,'result':None,'order':None}; SESSIONS[token]=s
+                token=secrets.token_urlsafe(32); s={'occasion':data['occasion'],'history':[],'updated':now,'busy':False,'result':None,'order':None}; SESSIONS[session_key(token)]=s
             return self.out(200,{'token':token})
         token=self.headers.get('Authorization','').removeprefix('Bearer ')
         if token=='internal-demo-sample': return self.out(403,{'error':'Brak dostępu.'})
         with LOCK:
-            s=SESSIONS.get(token); now=time.monotonic()
-            if not s or now-s['updated']>TTL: return self.out(401,{'error':'Sesja wygasła. Zacznij od nowa.'})
+            key=session_key(token)
+            s=SESSIONS.get(key); now=time.monotonic()
+            if not s or expires(s,now): return self.out(401,{'error':'Sesja wygasła. Zacznij od nowa.'})
             s['updated']=now
             if s['busy']: return self.out(409,{'error':'Poprzednia odpowiedź jest jeszcze przetwarzana.'})
             if self.path in ('/api/music-status','/api/music-audio'):
@@ -281,8 +335,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/pay-test':
                 order=s['order']
                 if not order or data.get('order_id')!=order['id']: return self.out(409,{'error':'Brak prawidłowego zamówienia.'})
+                was=order['status']
                 order['status']='paid_test'
                 start_music(s)
+                try: persist(key,s)
+                except (OSError,sqlite3.Error):
+                    order['status']=was
+                    return self.out(503,{'error':'Nie udało się zapisać zamówienia. Spróbuj ponownie.'})
                 return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],**music_view(s)})
             if s['result']: return self.out(409,{'error':'Tekst jest już gotowy.'})
             msg=data.get('message');
@@ -308,5 +367,6 @@ if __name__=='__main__':
         subprocess.run([sys.executable, str(ROOT/'mp3_selftest.py')],check=True,timeout=25)
     except (subprocess.SubprocessError,OSError) as e:
         print('MP3_SELFTEST FAIL: '+type(e).__name__,flush=True)
+    restore_orders()
     port=int(os.getenv('PORT','8000')); print(f'CEZARITO {MODE}: http://localhost:{port}',flush=True)
     ThreadingHTTPServer(('0.0.0.0',port),Handler).serve_forever()

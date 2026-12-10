@@ -2,6 +2,7 @@
 import base64, json, http.client, threading, hashlib, secrets
 import server
 def main():
+    server.STORE_ENABLED=False
     server.MODE='demo'
     server.PASSWORD=secrets.token_urlsafe(24)
     server.OPERATOR_KEY=secrets.token_urlsafe(32)
@@ -50,7 +51,30 @@ def main():
             assert content_type=='audio/mpeg' and got==raw
         other=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
         req('/api/music-audio',{**args,'track':1},other,403)
-        print('MP3_SELFTEST PASS: order, simulated payment, operator authorization, invalid audio rejected, two MP3 uploads, both downloads identical, cross-session denied; bytes='+str(len(raw))+' sha256='+hashlib.sha256(raw).hexdigest(),flush=True)
+        token2=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
+        for message in ['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']:
+            result=req('/api/chat',{'message':message},token2)
+        assert result['ready']
+        standard=req('/api/checkout',{'package':'standard'},token2)
+        args2={'order_id':standard['id']}
+        assert req('/api/pay-test',args2,token2)['required_tracks']==1
+        path2='/api/operator/orders/'+standard['id']+'/tracks/'
+        req(path2+'2',raw,server.OPERATOR_KEY,400,True)
+        assert req(path2+'1',raw,server.OPERATOR_KEY,mp3=True)['music_status']=='ready'
+        got,content_type=req('/api/music-audio',{**args2,'track':1},token2)
+        assert got==raw and content_type=='audio/mpeg'
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as tmp:
+            server.STORE_PATH=str(pathlib.Path(tmp)/'orders.sqlite3')
+            server.STORE_ENABLED=True
+            key2=server.session_key(token2)
+            server.persist(key2,server.SESSIONS[key2])
+            server.SESSIONS.clear()
+            server.restore_orders()
+            got,content_type=req('/api/music-audio',{**args2,'track':1},token2)
+            assert got==raw and content_type=='audio/mpeg'
+            server.STORE_ENABLED=False
+        print('MP3_SELFTEST PASS: standard and premium, SQLite restore, order, simulated payment, operator authorization, invalid audio rejected, two MP3 uploads, both downloads identical, cross-session denied; bytes='+str(len(raw))+' sha256='+hashlib.sha256(raw).hexdigest(),flush=True)
     finally:
         httpd.shutdown()
         httpd.server_close()
