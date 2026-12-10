@@ -61,7 +61,19 @@ def ask_ai(occasion, history):
         with urllib.request.urlopen(req,timeout=50) as r: obj=json.loads(json.load(r)['choices'][0]['message']['content'])
         if not isinstance(obj,dict) or type(obj.get('ready')) is not bool or any(not isinstance(obj.get(k),str) for k in ('reply','lyrics','style')) or not obj['reply'].strip() or (obj['ready'] and not obj['lyrics'].strip()): raise ValueError()
         return {'reply':obj['reply'][:700],'ready':obj['ready'],'lyrics':obj['lyrics'][:10000],'style':obj['style'][:500]}
-    except Exception: raise ValueError('AI nie odpowiedziało prawidłowo. Sprawdź konfigurację lub spróbuj ponownie.') from None
+    except urllib.error.HTTPError as e:
+        print('OpenAI upstream HTTP status:',e.code,flush=True)
+        if e.code in (401,403): message='AI: problem z autoryzacją. Skontaktuj się z administratorem.'
+        elif e.code==429: message='AI: limit zapytań lub środków. Spróbuj później.'
+        elif e.code in (400,404): message='AI: problem z konfiguracją modelu. Skontaktuj się z administratorem.'
+        else: message='AI chwilowo niedostępne. Spróbuj ponownie.'
+        raise ValueError(message) from None
+    except (urllib.error.URLError, TimeoutError):
+        print('OpenAI upstream connection failure',flush=True)
+        raise ValueError('AI: problem z połączeniem lub przekroczony czas oczekiwania.') from None
+    except Exception as e:
+        print('OpenAI response processing failure:',type(e).__name__,flush=True)
+        raise ValueError('AI zwróciło nieprawidłową odpowiedź. Spróbuj ponownie.') from None
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args): pass
