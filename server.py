@@ -154,6 +154,8 @@ def ask_ai(occasion, history):
     if len(answers)>=4 and not final_stage:
         return question_reply(CONFIRM if len(answers)==4 else 'Dobrze. Jeśli chcesz już przygotować tekst, odpowiedz „tak”. '+CONFIRM)
     next_question=QUESTIONS[min(len(answers),4)]
+    # Collect answers deterministically; only final lyric creation needs an upstream request.
+    if not final_stage: return question_reply(next_question)
     with LOCK:
         now=time.monotonic(); trim(AI_CALLS,now,3600)
         if len(AI_CALLS)>=60: raise ValueError('Osiągnięto godzinowy limit AI w wersji testowej.')
@@ -165,7 +167,7 @@ def ask_ai(occasion, history):
     payload={'model':os.getenv('OPENAI_MODEL','gpt-4o-mini'),'messages':[{'role':'system','content':instruction}]+history,'response_format':{'type':'json_object'},'max_tokens':2000,'temperature':0.75}
     req=urllib.request.Request('https://api.openai.com/v1/chat/completions',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
     try:
-        with urllib.request.urlopen(req,timeout=50) as r: obj=json.loads(json.load(r)['choices'][0]['message']['content'])
+        with urllib.request.urlopen(req,timeout=30) as r: obj=json.loads(json.load(r)['choices'][0]['message']['content'])
         if not final_stage:
             try:
                 result=normalize_ai_response(obj)
@@ -343,8 +345,20 @@ class Handler(BaseHTTPRequestHandler):
                     order['status']=was
                     return self.out(503,{'error':'Nie udało się zapisać zamówienia. Spróbuj ponownie.'})
                 return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],**music_view(s)})
-            if s['result']: return self.out(409,{'error':'Tekst jest już gotowy.'})
             msg=data.get('message');
+            turn_id=data.get('turn_id')
+            if turn_id is not None:
+                if type(turn_id) is not int or not 0<=turn_id<MAX_TURNS: return self.out(400,{'error':'Nieprawidłowy numer odpowiedzi.'})
+                count=len(s['history'])//2
+                if turn_id<count:
+                    prior=s['history'][turn_id*2:turn_id*2+2]
+                    if len(prior)!=2 or prior[0]['content']!=str(msg).strip(): return self.out(409,{'error':'Odpowiedź ma inny numer. Wznów rozmowę.'})
+                    cached=json.loads(prior[1]['content'])
+                    response={'reply':cached['reply'],'ready':cached['ready']}
+                    if cached['ready']: response.update(preview='\n'.join(cached['lyrics'].splitlines()[:5])[:350],style=cached['style'])
+                    return self.out(200,response)
+                if turn_id!=count: return self.out(409,{'error':'Brakuje wcześniejszej odpowiedzi. Wznów rozmowę.'})
+            if s['result']: return self.out(409,{'error':'Tekst jest już gotowy.'})
             if not isinstance(msg,str) or not 1<=len(msg.strip())<=1000: return self.out(400,{'error':'Wpisz od 1 do 1000 znaków.'})
             if len(s['history'])>=MAX_TURNS*2: return self.out(429,{'error':'Limit rozmowy testowej. Zacznij od nowa.'})
             history=s['history']+[{'role':'user','content':msg.strip()}]; s['busy']=True
@@ -360,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             with LOCK: s['busy']=False
             self.out(503,{'error':str(e)})
+        except Exception as e:
+            with LOCK: s['busy']=False
+            print('CHAT_INTERNAL_ERROR '+type(e).__name__,flush=True)
+            self.out(503,{'error':'Nie udało się przetworzyć odpowiedzi. Spróbuj ponownie.'})
 
 if __name__=='__main__':
     import subprocess, sys

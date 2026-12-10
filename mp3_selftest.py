@@ -4,6 +4,18 @@ import server
 def main():
     server.STORE_ENABLED=False
     server.MODE='demo'
+    # Test real-mode intake without upstream calls, then use demo for payment tests.
+    from unittest.mock import patch
+    server.MODE='ai'
+    history=[]
+    with patch.object(server.urllib.request,'urlopen',side_effect=AssertionError('Intake must not call OpenAI')):
+        for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego']):
+            history.append({'role':'user','content':message})
+            response=server.ask_ai('Urodziny',history)
+            assert not response['ready'] and response['reply']==server.QUESTIONS[i], ('intake stage',i)
+            history.append({'role':'assistant','content':json.dumps(response,ensure_ascii=False)})
+    print('CHAT_SELFTEST PASS: five AI-mode intake questions without upstream dependency',flush=True)
+    server.MODE='demo'
     server.PASSWORD=secrets.token_urlsafe(24)
     server.OPERATOR_KEY=secrets.token_urlsafe(32)
     server.SESSIONS.clear()
@@ -29,8 +41,10 @@ def main():
         assert req('/health')['version']=='4.0'
         req('/suno/connect',expected=404)
         token=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
-        for message in ['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']:
-            result=req('/api/chat',{'message':message},token)
+        for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']):
+            result=req('/api/chat',{'message':message,'turn_id':i},token)
+            assert req('/api/chat',{'message':message,'turn_id':i},token)==result
+        print('CHAT_RETRY_SELFTEST PASS: six turns, identical responses on repeated request',flush=True)
         assert result['ready']
         order=req('/api/checkout',{'package':'premium'},token)
         oid=order['id']
