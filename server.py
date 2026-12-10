@@ -31,8 +31,12 @@ def load_demo_audio():
             if 1000<len(raw)<=20000000 and (raw.startswith(b'ID3') or raw[0]==255):
                 DEMO_AUDIO[n]=raw
                 print('Demo MP3 ready:',n,len(raw),flush=True)
-        except Exception:
-            print('Demo MP3 unavailable:',n,flush=True)
+            else:
+                print('Demo MP3 invalid payload:',n,flush=True)
+        except urllib.error.HTTPError as e:
+            print('Demo MP3 upstream HTTP status:',n,e.code,flush=True)
+        except Exception as e:
+            print('Demo MP3 unavailable:',n,type(e).__name__,flush=True)
 
 
 def trim(q, now, seconds):
@@ -49,7 +53,27 @@ def demo(occasion, history):
     text=f'Dla {name} — {occasion}\n\n[Zwrotka 1]\nNiech ten dzień przyniesie jasny blask,\nniech melodia połączy dziś nas.\n\n[Refren]\nDla Ciebie dziś płynie ta piosenka,\nniech o dobrych chwilach przypomina.\n\n[Zwrotka 2]\nŻyczenia od serca: {wish}.\n\n[Refren]\nDla Ciebie dziś płynie ta piosenka,\nniech o dobrych chwilach przypomina.'
     return dict(reply='Przykładowy fragment jest gotowy. Wybierz pakiet, aby przetestować zamówienie.',ready=True,lyrics=text,style='Przykładowa popowa ballada (szablon demo)')
 
+def normalize_ai_response(obj):
+    if not isinstance(obj,dict):
+        raise ValueError('not_object')
+    if type(obj.get('ready')) is not bool:
+        raise ValueError('invalid_ready')
+    reply=obj.get('reply')
+    if not isinstance(reply,str) or not reply.strip():
+        raise ValueError('invalid_reply')
+    if not obj['ready']:
+        return {'reply':reply.strip()[:700],'ready':False,'lyrics':'','style':''}
+    lyrics=obj.get('lyrics')
+    style=obj.get('style')
+    if not isinstance(lyrics,str) or not lyrics.strip():
+        raise ValueError('missing_lyrics')
+    if not isinstance(style,str) or not style.strip():
+        style='Muzyka okolicznościowa, naturalny polski wokal'
+    return {'reply':reply.strip()[:700],'ready':True,'lyrics':lyrics.strip()[:10000],'style':style.strip()[:500]}
+
 def ask_ai(occasion, history):
+    if len(history)==1 and history[0].get('content')=='Rozpocznij rozmowę o wybranej okazji.':
+        return {'reply':'Dla kogo przygotujemy piosenkę? Podaj imię lub imiona.','ready':False,'lyrics':'','style':''}
     if MODE=='demo': return demo(occasion,history)
     with LOCK:
         now=time.monotonic(); trim(AI_CALLS,now,3600)
@@ -59,8 +83,7 @@ def ask_ai(occasion, history):
     req=urllib.request.Request('https://api.openai.com/v1/chat/completions',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(req,timeout=50) as r: obj=json.loads(json.load(r)['choices'][0]['message']['content'])
-        if not isinstance(obj,dict) or type(obj.get('ready')) is not bool or any(not isinstance(obj.get(k),str) for k in ('reply','lyrics','style')) or not obj['reply'].strip() or (obj['ready'] and not obj['lyrics'].strip()): raise ValueError()
-        return {'reply':obj['reply'][:700],'ready':obj['ready'],'lyrics':obj['lyrics'][:10000],'style':obj['style'][:500]}
+        return normalize_ai_response(obj)
     except urllib.error.HTTPError as e:
         print('OpenAI upstream HTTP status:',e.code,flush=True)
         if e.code in (401,403): message='AI: problem z autoryzacją. Skontaktuj się z administratorem.'
@@ -71,6 +94,10 @@ def ask_ai(occasion, history):
     except (urllib.error.URLError, TimeoutError):
         print('OpenAI upstream connection failure',flush=True)
         raise ValueError('AI: problem z połączeniem lub przekroczony czas oczekiwania.') from None
+    except ValueError as e:
+        reason=str(e) if str(e) in ('not_object','invalid_ready','invalid_reply','missing_lyrics') else 'invalid_json'
+        print('OpenAI response validation:',reason,flush=True)
+        raise ValueError('AI zwróciło nieprawidłową odpowiedź. Spróbuj ponownie.') from None
     except Exception as e:
         print('OpenAI response processing failure:',type(e).__name__,flush=True)
         raise ValueError('AI zwróciło nieprawidłową odpowiedź. Spróbuj ponownie.') from None
