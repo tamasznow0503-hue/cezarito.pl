@@ -285,5 +285,10 @@ class Handler(BaseHTTPRequestHandler):
             self.out(503,{'error':str(e)})
 
 if __name__=='__main__':
+    import subprocess, sys
+    try:
+        subprocess.run([sys.executable, str(ROOT/'mp3_selftest.py')],check=True,timeout=25)
+    except (subprocess.SubprocessError,OSError) as e:
+        print('MP3_SELFTEST FAIL: '+type(e).__name__,flush=True)
     port=int(os.getenv('PORT','8000')); print(f'CEZARITO {MODE}: http://localhost:{port}',flush=True)
     ThreadingHTTPServer(('0.0.0.0',port),Handler).serve_forever()
