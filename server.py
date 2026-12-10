@@ -208,6 +208,8 @@ def ask_ai(occasion, history):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    timeout=30
     def log_message(self,format,*args): pass
     def log_request(self, code='-', size='-'):
         path = urlsplit(self.path).path
@@ -218,14 +220,19 @@ class Handler(BaseHTTPRequestHandler):
     def headers_common(self):
         self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('X-Frame-Options','DENY'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     def send_bytes(self,code,raw,typ):
-        self.send_response(code); self.headers_common(); self.send_header('Content-Type',typ); self.send_header('Content-Length',str(len(raw))); self.end_headers()
+        self.send_response(code); self.headers_common(); self.send_header('Content-Type',typ)
+        # Error paths may leave request bytes unread. Never reuse those connections.
+        if code>=400: self.close_connection=True
+        if self.close_connection: self.send_header('Connection','close')
+        if code!=204: self.send_header('Content-Length',str(len(raw)))
+        self.end_headers()
         if self.command != 'HEAD':
             try: self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError): pass
     def out(self,code,obj): self.send_bytes(code,json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8')
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'ai_configured':bool(KEY and PASSWORD),'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload','storage':'sqlite_local','persistent_volume_configured':bool(os.getenv('CEZARITO_STORE_PATH'))})
+        if path=='/health': return self.out(200,{'ok':True,'mode':MODE,'ai_configured':bool(KEY and PASSWORD),'password_required':bool(PASSWORD),'payment':'simulation','music_configured':bool(OPERATOR_KEY),'packages':PACKAGES,'version':'4.0','music_delivery':'operator_upload','storage':'sqlite_local','storage_path_configured':bool(os.getenv('CEZARITO_STORE_PATH'))})
         if path in ('/demo-mp3','/demo-mp3/1.mp3','/demo-mp3/2.mp3'):
             with LOCK:
                 demo=SESSIONS.get('internal-demo-sample',{})
@@ -339,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.out(403,{'error':'Nieprawidłowe zamówienie.'})
                 if self.path=='/api/music-status':
                     start_music(s)
-                    return self.out(200,music_view(s))
+                    return self.out(200,{'order':order,'lyrics':s['result']['lyrics'],'style':s['result']['style'],**music_view(s)})
                 n=data.get('track')
                 if type(n) is not int or n not in (1,2): return self.out(400,{'error':'Nieprawidłowy numer.'})
                 raw=s.get('music',{}).get('tracks',{}).get(n)

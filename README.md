@@ -23,3 +23,6 @@ Dokumentacja dostawcy: https://suno.com/mcp oraz https://help.suno.com/en/articl
 ## Aktualizacja pakietów i zapisu
 
 Standard wymaga jednego pliku, Premium/Royal dwóch. Nagrania oraz opłacone testowo zamówienia są zapisywane w SQLite, klucz sesji jest haszowany. Odzyskiwanie po restarcie procesu jest testowane automatycznie. Domyślna baza `/tmp/cezarito-orders.sqlite3` pozostaje nietrwała w przypadku wymiany instancji Render. Dopiero ustawienie `CEZARITO_STORE_PATH` na faktycznie zamontowanym trwałym woluminie zapewni trwałość między wdrożeniami. Okres przechowywania zamówień testowych: do 7 dni. Płatności pozostają symulowane. Agent nadal wymaga osobnego zatwierdzonego wdrożenia i autoryzacji.
+
+### Wznawianie zamówień
+Po płatności testowej identyfikator i token zamówienia zapisywane są w sessionStorage (tej samej karcie przeglądarki), bez zapisu hasła i bez tekstu. Przycisk „Wróć do ostatniego zamówienia” odtwarza stan po odświeżeniu. Brak zamówienia po wymianie nietrwałej instancji pozostaje możliwy. Nie składać ponownie płatności bez sprawdzenia numeru. Status i odczyt nagrań nadal wymagają tokenu sesji.

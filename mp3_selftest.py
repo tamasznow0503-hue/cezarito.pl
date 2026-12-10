@@ -57,6 +57,17 @@ def main():
     try:
         assert req('/health')['version']=='4.0'
         assert req('/health?probe=1')['ok']
+        conn=http.client.HTTPConnection('127.0.0.1',httpd.server_port,timeout=5)
+        try:
+            conn.request('HEAD','/health?probe=1'); response=conn.getresponse()
+            assert response.status==200 and response.version==11 and response.read()==b''
+            assert response.getheader('X-Content-Type-Options')=='nosniff'
+            conn.request('GET','/health'); response=conn.getresponse()
+            assert response.status==200 and json.loads(response.read())['ok']
+            conn.request('POST','/api/chat',body=b'',headers={'Content-Type':'application/json'});response=conn.getresponse()
+            assert response.status==400 and response.getheader('Connection')=='close';response.read()
+        finally: conn.close()
+        print('HTTP_SELFTEST PASS: HTTP/1.1 reuse, HEAD, empty request, headers',flush=True)
         for path in ('/server.py','/README.txt','/.env','/.git/config','/music_agent.py'): req(path,expected=404)
         req('/api/start',{'occasion':'Urodziny','password':'wrong'},expected=403)
         req('/api/chat',{'message':'test'},expected=401)
