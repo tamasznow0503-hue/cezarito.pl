@@ -7,7 +7,17 @@ import music_agent_provider as provider
 SITE='https://cezarito-pl.onrender.com'
 KEY=os.environ.get('CEZARITO_OPERATOR_KEY','')
 OWNER=os.environ.get('AGENT_OWNER_CODE','')
-STATE={'demo':'not_configured','production':'owner_authorization_required'}
+STATE={'demo':'not_configured','production':'owner_authorization_required','provider_discovery':'checking'}
+
+def check_provider():
+    try:
+        info=provider.diagnostics()
+        STATE['provider_discovery']='ok'
+        STATE['provider_registration']=info['registration_supported']
+        print('PROVIDER_DISCOVERY PASS: '+json.dumps(info),flush=True)
+    except Exception as e:
+        STATE['provider_discovery']='failed'
+        print('PROVIDER_DISCOVERY FAIL: '+type(e).__name__+(' HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else ''),flush=True)
 LOCK=threading.RLock()
 APPROVED_ORDER=None
 
@@ -51,7 +61,7 @@ def production(order_id):
         orders=api('/api/operator/orders')['orders']
         x=next(o for o in orders if o['order']['id']==order_id and o['music_status']=='queued' and not o['tracks'])
         if provider.reserve(): raise ValueError('not_authorized')
-        tracks=provider.generate(x['lyrics'],x['style'],order_id,lambda state:STATE.update(production=state))
+        tracks=provider.generate(x['lyrics'],x['style'],order_id,lambda state:STATE.update(production=state),required=x.get('required_tracks',2))
         deliver(order_id,tracks,x.get('required_tracks',2))
         STATE['production']='ready'
         print('PRODUCTION_DELIVERY PASS',flush=True)
@@ -63,13 +73,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def reply(self,status,body,typ='text/html; charset=utf-8'):
         raw=body.encode()
-        self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers()
+        self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'none'; form-action 'self' https://suno.com https://*.suno.com; frame-ancestors 'none'; base-uri 'none'");self.end_headers()
         if self.command!='HEAD': self.wfile.write(raw)
     def do_HEAD(self): self.do_GET()
     def do_GET(self):
         path=urlsplit(self.path).path
         if path=='/health':
-            return self.reply(200,json.dumps({'ok':True,**STATE,'connected':provider.connected()}),'application/json')
+            return self.reply(200,json.dumps({'ok':True,**STATE,'connected':provider.connected(),'operator_key_configured':bool(KEY),'owner_code_configured':len(OWNER)>=20}),'application/json')
         if path=='/oauth/callback':
             q=parse_qs(urlsplit(self.path).query)
             try:
@@ -111,5 +121,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400,'Operacja nie powiodła się')
 
 if __name__=='__main__':
+    import subprocess,sys
+    subprocess.run([sys.executable,'music_agent_selftest.py'],check=True,timeout=15)
+    print('AGENT_SELFTEST PASS',flush=True)
+    threading.Thread(target=check_provider,daemon=True).start()
     threading.Thread(target=demo,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),Handler).serve_forever()

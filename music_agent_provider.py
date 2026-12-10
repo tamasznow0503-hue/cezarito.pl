@@ -3,7 +3,7 @@ import base64, hashlib, hmac, json, os, secrets, threading, time, urllib.request
 from urllib.parse import urlsplit, urlencode, parse_qs
 
 MCP_URL = 'https://api.suno.com/mcp'
-CALLBACK = os.getenv('AGENT_PUBLIC_URL','').rstrip('/') + '/oauth/callback'
+CALLBACK = os.getenv('AGENT_PUBLIC_URL','https://cezarito-music-agent.onrender.com').rstrip('/') + '/oauth/callback'
 LOCK = threading.RLock()
 AUTH = {}
 PENDING = {}
@@ -59,6 +59,16 @@ def discover():
         except Exception: continue
     raise ValueError('Suno nie udostępniło metadanych autoryzacji dla tego klienta.')
 
+def oauth_scopes(meta,resource):
+    # Ask only for scopes advertised by the provider. Owner consent remains required.
+    supported=resource.get('scopes_supported') or meta.get('scopes_supported') or []
+    wanted=('api:v0','credits:spend','download','library:read','library:write','offline_access')
+    return [scope for scope in wanted if scope in supported]
+
+def diagnostics():
+    meta,resource=discover()
+    return {'discovery':'ok','registration_supported':bool(meta.get('registration_endpoint')),'scopes':oauth_scopes(meta,resource),'pkce_s256':'S256' in meta.get('code_challenge_methods_supported',[])}
+
 def start_auth(code, approved):
     global PAIR
     with LOCK:
@@ -81,8 +91,7 @@ def start_auth(code, approved):
     challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
     state=secrets.token_urlsafe(32)
     params={'response_type':'code','client_id':client['client_id'],'redirect_uri':CALLBACK,'state':state,'code_challenge':challenge,'code_challenge_method':'S256','resource':MCP_URL}
-    scopes=resource.get('scopes_supported') or []
-    wanted=[x for x in scopes if x in ('generate','download','audio:write','audio:read','library:read','offline_access')]
+    wanted=oauth_scopes(meta,resource)
     if wanted: params['scope']=' '.join(wanted)
     with LOCK:
         if AUTH or PENDING: raise ValueError('Parowanie zostało już rozpoczęte.')
@@ -192,7 +201,8 @@ def reserve():
         GENERATION_USED=True
         return ''
 
-def generate(lyrics,style,order_id,on_status):
+def generate(lyrics,style,order_id,on_status,required=2):
+    if required not in (1,2): raise ValueError('Nieprawidłowa liczba nagrań.')
     """One idempotent generation, then two permitted downloads. No automatic extra spend."""
     c=MCPClient()
     on_status('generating')
@@ -201,7 +211,7 @@ def generate(lyrics,style,order_id,on_status):
     if not isinstance(ids,list) or len(ids)!=2 or not all(isinstance(v,str) for v in ids):
         raise ValueError('Suno nie zwróciło dwóch identyfikatorów utworów.')
     deadline=time.monotonic()+480
-    for clip_id in ids:
+    for clip_id in ids[:required]:
         while time.monotonic()<deadline:
             info=c.call('audio-wait',{'id':clip_id,'until':'complete'})
             if info.get('status')=='complete': break
@@ -210,7 +220,7 @@ def generate(lyrics,style,order_id,on_status):
         else: raise ValueError('Przekroczono czas generowania.')
     on_status('downloading')
     tracks={}
-    for n,clip_id in enumerate(ids,1):
+    for n,clip_id in enumerate(ids[:required],1):
         while time.monotonic()<deadline:
             result=c.call('audio-download',{'id':clip_id,'format':'mp3'})
             if result.get('status')=='requires_credit':
