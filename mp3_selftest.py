@@ -4,34 +4,31 @@ import server
 def main():
     server.STORE_ENABLED=False
     server.MODE='demo'
-    # Test real-mode intake without upstream calls, then use demo for payment tests.
     from unittest.mock import patch
+    import io
     server.MODE='ai'
     history=[]
-    with patch.object(server.urllib.request,'urlopen',side_effect=AssertionError('Intake must not call OpenAI')):
-        for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego']):
-            history.append({'role':'user','content':message})
-            response=server.ask_ai('Urodziny',history)
-            assert not response['ready'] and response['reply']==server.QUESTIONS[i], ('intake stage',i)
-            history.append({'role':'assistant','content':json.dumps(response,ensure_ascii=False)})
-    print('CHAT_SELFTEST PASS: five AI-mode intake questions without upstream dependency',flush=True)
-    history.append({'role':'user','content':'Tak, przygotuj proszę dla mnie tekst piosenki'})
-    import io
     fake_song='[Zwrotka 1]\nDziś dla Testu świat się śmieje\nMuzyka płynie przez nasz dom\nPrzyjaciel daje nam nadzieję\nNiech dobry los otacza go\n[Refren]\nNiech każdy dzień przynosi radość\nNiech spełnią się życzenia dziś'
-    def completion(content):
-        return io.BytesIO(json.dumps({'choices':[{'message':{'content':content},'finish_reason':'stop'}]}).encode())
-    with patch.object(server.urllib.request,'urlopen',side_effect=[completion('{"lyrics":""}'),completion(fake_song)]):
-        result=server.ask_ai('Urodziny',history)
-        assert result['ready'] and result['lyrics']==fake_song
-    print('LYRIC_RETRY_SELFTEST PASS: empty JSON then complete plain-text song',flush=True)
-    import os
-    if os.getenv('CEZARITO_AI_SMOKE_TEST')=='1' and server.KEY:
-        try:
-            real=server.ask_ai('Urodziny',history)
-            assert real['ready'] and len(real['lyrics'])>40
-            print('LYRIC_LIVE_SELFTEST PASS: real personalized lyrics from OpenAI',flush=True)
-        except Exception as e:
-            print('LYRIC_LIVE_SELFTEST FAIL: '+type(e).__name__,flush=True)
+    draft={'status':'draft','reply':'Przeczytaj tekst.','lyrics':fake_song,'style_prompt':'warm acoustic pop','title':'Dla Testu','occasion':'Urodziny','recipient':'Test','language':'pl','voice':'any'}
+    def turn(message,obj=None):
+        history.append({'role':'user','content':message})
+        response=io.BytesIO(json.dumps({'choices':[{'message':{'content':json.dumps(obj)},'finish_reason':'stop'}]}).encode())
+        with patch.object(server.urllib.request,'urlopen',return_value=response) as upstream:
+            result=server.ask_ai('Urodziny',history)
+            if obj is None: assert not upstream.called
+        history.append({'role':'assistant','content':json.dumps(result)})
+        return result
+    assert turn('Rozpocznij rozmowę o wybranej okazji.')['status']=='collecting'
+    assert turn('Tak',{'status':'collecting','reply':'Dla kogo?'})['ready'] is False
+    r=turn('Dla przyjaciela Testu, przygotuj tekst',draft)
+    assert not r['ready'] and r['status']=='draft' and r['lyrics']==fake_song
+    for n in range(1,4):
+        r=turn('Popraw refren '+str(n),draft)
+        assert r['revisions']==n and not r['ready']
+    assert turn('Jeszcze popraw')['revisions']==3
+    assert turn('Zatwierdzam tekst')['status']=='approved'
+    assert history[-1]['content']
+    print('DIALOG_SELFTEST PASS: draft, three revisions, explicit approval, upstream mock',flush=True)
     server.MODE='demo'
     server.PASSWORD=secrets.token_urlsafe(24)
     server.OPERATOR_KEY=secrets.token_urlsafe(32)
@@ -74,10 +71,10 @@ def main():
         print('SECURITY_SELFTEST PASS: source denylist, password, unauthorized session, health query',flush=True)
         req('/suno/connect',expected=404)
         token=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
-        for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']):
+        for i,message in enumerate(['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak','Zatwierdzam tekst']):
             result=req('/api/chat',{'message':message,'turn_id':i},token)
             assert req('/api/chat',{'message':message,'turn_id':i},token)==result
-        print('CHAT_RETRY_SELFTEST PASS: six turns, identical responses on repeated request',flush=True)
+        print('CHAT_RETRY_SELFTEST PASS: seven turns, identical responses on repeated request',flush=True)
         assert result['ready']
         order=req('/api/checkout',{'package':'premium'},token)
         oid=order['id']
@@ -99,7 +96,7 @@ def main():
         other=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
         req('/api/music-audio',{**args,'track':1},other,403)
         token2=req('/api/start',{'occasion':'Urodziny','password':server.PASSWORD})['token']
-        for message in ['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak']:
+        for message in ['Rozpocznij rozmowę o wybranej okazji.','Test','Przyjaciel','Muzyka','Wszystkiego najlepszego','tak','Zatwierdzam tekst']:
             result=req('/api/chat',{'message':message},token2)
         assert result['ready']
         standard=req('/api/checkout',{'package':'standard'},token2)
